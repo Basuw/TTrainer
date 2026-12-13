@@ -1,0 +1,145 @@
+import { useState } from 'react'
+import { Link } from 'react-router'
+import { api, type Format, type Priority, type Race } from '../api'
+import { useApp } from '../context'
+import { capital, clock, daysBetween, FORMATS, fullDate, PRIORITIES, raceLabel } from '../format'
+import { Field, Form, readClock, useAction } from '../ui'
+
+export function Races() {
+  const { plan } = useApp()
+  const upcoming = plan.races.filter((r) => r.date >= plan.today)
+  const past = plan.races.filter((r) => r.date < plan.today).reverse()
+  const [editing, setEditing] = useState<number | 'new' | null>(upcoming.length === 0 ? 'new' : null)
+  const [saved, setSaved] = useState(false)
+
+  const done = () => {
+    setEditing(null)
+    setSaved(true)
+  }
+
+  return (
+    <>
+      <h1>Courses</h1>
+      {saved && <p className="success" role="status">Ton plan est à jour. <Link to="/plan">Voir le plan</Link></p>}
+      <ul className="races">
+        {upcoming.map((race) => (
+          <li key={race.id}>
+            {editing === race.id
+              ? <RaceForm race={race} onDone={done} onCancel={() => setEditing(null)} />
+              : <RaceCard race={race} days={daysBetween(plan.today, race.date)} onEdit={() => { setEditing(race.id); setSaved(false) }} onDeleted={done} />}
+          </li>
+        ))}
+      </ul>
+      {editing === 'new'
+        ? <RaceForm onDone={done} onCancel={upcoming.length > 0 ? () => setEditing(null) : undefined} />
+        : <button className="primary" onClick={() => { setEditing('new'); setSaved(false) }}>Ajouter une course</button>}
+      {past.length > 0 && (
+        <section>
+          <h2>Courses passées</h2>
+          <ul className="past">{past.map((r) => <li key={r.id}><strong>{r.name}</strong> {raceLabel(r)}, {fullDate(r.date)}</li>)}</ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+function RaceCard({ race, days, onEdit, onDeleted }: { race: Race; days: number; onEdit: () => void; onDeleted: () => void }) {
+  const { reload } = useApp()
+  const { busy, error, run } = useAction()
+  const [confirming, setConfirming] = useState(false)
+  return (
+    <article className="race-card">
+      <p className="countdown-days">{days === 0 ? 'Jour J' : `J-${days}`}</p>
+      <div>
+        <h2>{race.name}</h2>
+        <p>{capital(fullDate(race.date))}</p>
+        <p className="meta">
+          {raceLabel(race)}, {PRIORITIES[race.priority].name.toLowerCase()}{race.targetSec && `, objectif ${clock(race.targetSec)}`}
+        </p>
+        {error && <p className="error" role="alert">{error}</p>}
+        <div className="actions">
+          {confirming ? (
+            <>
+              <p>Supprimer cette course et recalculer le plan ?</p>
+              <button className="danger" disabled={busy} onClick={() => void run(async () => {
+                await api('DELETE', `/races/${race.id}`)
+                await reload()
+                onDeleted()
+              })}>Supprimer la course</button>
+              <button onClick={() => setConfirming(false)}>Garder</button>
+            </>
+          ) : (
+            <>
+              <button onClick={onEdit}>Modifier</button>
+              <button onClick={() => setConfirming(true)}>Supprimer</button>
+            </>
+          )}
+        </div>
+      </div>
+    </article>
+  )
+}
+
+function RaceForm({ race, onDone, onCancel }: { race?: Race; onDone: () => void; onCancel?: () => void }) {
+  const { plan, reload } = useApp()
+  const [name, setName] = useState(race?.name ?? '')
+  const [date, setDate] = useState(race?.date ?? '')
+  const [format, setFormat] = useState<Format>(race?.format ?? 'RUN_10K')
+  const [distance, setDistance] = useState(race?.customDistanceM ? String(race.customDistanceM / 1000) : '')
+  const [priority, setPriority] = useState<Priority>(race?.priority ?? 'A')
+  const [goal, setGoal] = useState(race?.targetSec ? clock(race.targetSec) : '')
+
+  async function save() {
+    const body = {
+      name, date, format, priority,
+      customDistanceM: format === 'RUN_OTHER' ? Math.round(Number(distance) * 1000) : null,
+      targetSec: readClock(goal, 'Temps visé', '49:30 ou 3:45:00'),
+    }
+    await (race ? api('PUT', `/races/${race.id}`, body) : api('POST', '/races', body))
+    await reload()
+    onDone()
+  }
+
+  return (
+    <section className="panel">
+      <h2>{race ? 'Modifier la course' : 'Nouvelle course'}</h2>
+      <Form submit={race ? 'Enregistrer et recalculer' : 'Créer mon plan'} onSubmit={save}
+        extra={onCancel && <button type="button" onClick={onCancel}>Annuler</button>}>
+        <Field label="Nom de la course">
+          {(id) => <input id={id} required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} />}
+        </Field>
+        <div className="row">
+          <Field label="Date">
+            {(id) => <input id={id} type="date" required min={plan.today} value={date} onChange={(e) => setDate(e.target.value)} />}
+          </Field>
+          <Field label="Format">
+            {(id) => (
+              <select id={id} value={format} onChange={(e) => setFormat(e.target.value as Format)}>
+                {FORMATS.map((g) => (
+                  <optgroup key={g.group} label={g.group}>{g.options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</optgroup>
+                ))}
+              </select>
+            )}
+          </Field>
+          {format === 'RUN_OTHER' && (
+            <Field label="Distance (km)">
+              {(id) => <input id={id} type="number" required min={3} max={50} step={0.1} value={distance} onChange={(e) => setDistance(e.target.value)} />}
+            </Field>
+          )}
+        </div>
+        <fieldset>
+          <legend>Importance</legend>
+          {(Object.keys(PRIORITIES) as Priority[]).map((p) => (
+            <label key={p} className="check">
+              <input type="radio" name="priority" checked={priority === p} onChange={() => setPriority(p)} />
+              <span><strong>{PRIORITIES[p].name}</strong><br />{PRIORITIES[p].help}</span>
+            </label>
+          ))}
+        </fieldset>
+        <Field label="Temps visé (facultatif)" help="Par exemple 49:30 ou 3:45:00.">
+          {(id, help) => <input id={id} className="short" autoComplete="off" aria-describedby={help} value={goal} onChange={(e) => setGoal(e.target.value)} />}
+        </Field>
+      </Form>
+    </section>
+  )
+}

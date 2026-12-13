@@ -1,0 +1,36 @@
+spring:
+  application:
+    name: ttrainer
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/ttrainer}
+    username: ${DB_USER:ttrainer}
+    password: ${DB_PASSWORD:}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  session:
+    timeout: 30d
+    jdbc:
+      initialize-schema: never # les tables sont créées par Flyway
+
+server:
+  forward-headers-strategy: native
+  shutdown: graceful
+  servlet:
+    session:
+      cookie:
+        name: TTRAINER_SESSION
+        http-only: true
+        same-site: lax
+        secure: ${COOKIE_SECURE:true}
+        max-age: 30d
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+ttrainer:
+  timezone: ${APP_TIMEZONE:Europe/Paris}

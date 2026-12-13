@@ -1,0 +1,46 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ttrainer
+      POSTGRES_USER: ttrainer
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Définis DB_PASSWORD dans .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ttrainer"]
+      interval: 5s
+      retries: 10
+
+  backend:
+    build: backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/ttrainer
+      DB_USER: ttrainer
+      DB_PASSWORD: ${DB_PASSWORD}
+      APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Paris}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+
+  web:
+    build: frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-localhost}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1/32}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - caddy:/data
+
+volumes:
+  db:
+  caddy:

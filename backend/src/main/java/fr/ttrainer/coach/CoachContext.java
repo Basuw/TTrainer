@@ -40,6 +40,8 @@ final class CoachContext {
             - Phases : Reprise (facile uniquement), Foncier (côtes courtes, fartlek, tempo court ; vélo force et vélocité ; natation technique),
               Développement (seuil, VO2max, 30/30 ; vélo sweet spot, seuil, PMA ; natation au seuil CSS),
               Spécifique (allure course de plus en plus longue, sortie longue avec allure course),
+              Séances de piste en distance : 200 m, 400 m à VMA, 1000 m, pyramides (200→800→200 m), 3 × 3000 m allure semi.
+              VMA tôt dans la préparation, seuil au milieu, allure course à la fin.
               Affûtage (volume réduit, intensité gardée : rappels courts d'allure, vivacité), Semaine de course (presque rien).
             - Environ 80 % du temps en facile (Z1-Z2). Une séance clé par semaine et par sport pour un débutant, deux au plus sinon.
             - Adapte la difficulté au niveau du sport concerné (le profil donne un niveau par sport) : un débutant fait des

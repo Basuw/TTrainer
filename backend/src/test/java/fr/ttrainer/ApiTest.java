@@ -7,6 +7,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import fr.ttrainer.coach.CoachModel;
 import org.springframework.context.annotation.Bean;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -27,26 +31,38 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Parcours complet sur un vrai serveur et un vrai PostgreSQL. Ignoré si DB_URL n'est pas défini. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "server.servlet.session.cookie.secure=false")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"server.servlet.session.cookie.secure=false",
+        "ttrainer.coach.daily-messages=3"})
 @EnabledIfEnvironmentVariable(named = "DB_URL", matches = ".+")
 class ApiTest {
+    // Unique à chaque lancement : la base de test peut déjà contenir le compte d'un lancement précédent.
+    static final String ADMIN = "admin-" + System.nanoTime() + "@example.test";
+
+    @DynamicPropertySource
+    static void admin(DynamicPropertyRegistry registry) { registry.add("ttrainer.admin-email", () -> ADMIN); }
     private static final String PROFILE = """
             {"level":"INTERMEDIATE","weeklyMinutes":240,"maxWeeklyMinutes":480,"days":["TUESDAY","WEDNESDAY","FRIDAY","SUNDAY"],
              "longDay":"SUNDAY","refDistanceM":10000,"refTimeSec":3000,"ftp":220,"cssSec":115,"maxHr":190}""";
 
     @LocalServerPort
     int port;
+    @Autowired
+    JdbcTemplate db;
     private final LocalDate today = LocalDate.now(ZoneId.of("Europe/Paris"));
 
     class Browser {
         final CookieManager cookies = new CookieManager();
         final HttpClient http = HttpClient.newBuilder().cookieHandler(cookies).build();
-        final String email = UUID.randomUUID() + "@example.test";
+        String email = UUID.randomUUID() + "@example.test";
+        // Chaque navigateur a sa propre adresse (le serveur suit X-Forwarded-For venant de localhost, comme derrière Caddy) :
+        // la limite d'inscriptions par adresse ne bloque pas la suite de tests.
+        final String ip = "10.0." + (int) (Math.random() * 250) + "." + (int) (Math.random() * 250);
         final String password = "mot de passe de test";
 
         HttpResponse<String> call(String method, String path, String body) throws Exception {
             var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).header("Content-Type", "application/json")
                     .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+            request.header("X-Forwarded-For", ip);
             cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN"))
                     .findFirst().ifPresent(c -> request.header("X-XSRF-TOKEN", c.getValue()));
             return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
@@ -65,7 +81,7 @@ class ApiTest {
                     + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
             body.write(content);
             body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/activities/import"))
+            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/activities/import")).header("X-Forwarded-For", ip)
                     .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()));
             cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN"))
@@ -80,6 +96,11 @@ class ApiTest {
             ok("POST", "/api/auth/register", "{\"email\":\"%s\",\"password\":\"%s\",\"consent\":true}".formatted(email, password));
             return this;
         }
+    }
+
+    /** Abonne le compte jusqu'à la fin du mois prochain (pas encore de paiement : c'est fait en base). */
+    private void subscribe(Browser b) {
+        db.update("update app_user set subscribed_until = ? where email = ?", java.sql.Date.valueOf(today.plusMonths(1)), b.email);
     }
 
     private String race(String name, int inDays, String format) {
@@ -249,6 +270,13 @@ class ApiTest {
         b.ok("DELETE", "/api/workouts/" + other.get("id").asLong(), null);
         assertTrue(b.ok("GET", "/api/plan", null).get("workouts").valueStream().noneMatch(w -> w.get("id").asLong() == other.get("id").asLong()));
 
+        // Une séance ajoutée à la main survit au recalcul du plan (profil puis course modifiés).
+        long kept = b.ok("POST", "/api/workouts", climbing.replace(today.toString(), today.plusDays(5).toString())).get("id").asLong();
+        b.ok("PUT", "/api/profile", PROFILE.replace("\"weeklyMinutes\":240", "\"weeklyMinutes\":260"));
+        b.ok("POST", "/api/races", race("Semi", 120, "HALF_MARATHON"));
+        assertTrue(b.ok("GET", "/api/plan", null).get("workouts").valueStream()
+                .anyMatch(w -> w.get("id").asLong() == kept && w.get("date").asString().equals(today.plusDays(5).toString())), "séance manuelle gardée");
+
         String result = "{\"date\":\"%s\",\"name\":\"%s\",\"distanceM\":10000,\"timeSec\":%d}";
         b.ok("POST", "/api/performances", result.formatted(today.minusMonths(14), "10 km de l'an dernier", 2700));
         b.ok("POST", "/api/performances", result.formatted(today.minusMonths(2), "10 km de rentrée", 2580));
@@ -269,8 +297,56 @@ class ApiTest {
     }
 
     @Test
+    void activiteFaiteAvecMusclesExercicesEtSeries() throws Exception {
+        Browser b = new Browser().register();
+        b.ok("PUT", "/api/profile", PROFILE);
+        JsonNode exercises = b.ok("GET", "/api/exercises", null);
+        assertTrue(exercises.size() >= 40);
+        assertTrue(exercises.valueStream().allMatch(e -> !e.get("tips").isEmpty() && !e.get("muscles").isEmpty()));
+
+        String gym = """
+                {"date":"%s","sport":"STRENGTH","title":"Muscu haut du corps","done":true,"steps":[{"minutes":50,"zone":"Z3"}],
+                 "log":{"muscles":["chest","triceps"],"exercises":[{"exercise":"push_up","sets":[{"reps":15},{"reps":12}]},
+                 {"exercise":"bench_press","sets":[{"reps":8,"weightKg":60.5}]},{"exercise":"plank","sets":[{"seconds":60}]}]}}""";
+        JsonNode done = b.ok("POST", "/api/workouts", gym.formatted(today.minusDays(3)));
+        assertEquals("DONE", done.get("status").asString());
+        assertEquals(60.5, done.get("log").get("exercises").get(1).get("sets").get(0).get("weightKg").asDouble());
+        assertEquals(List.of("chest", "triceps"), done.get("log").get("muscles").valueStream().map(JsonNode::asString).toList());
+
+        assertEquals(400, b.call("POST", "/api/workouts", gym.formatted(today.plusDays(1))).statusCode()); // faite, mais demain
+        assertEquals(400, b.call("POST", "/api/workouts", gym.formatted(today).replace("triceps", "nez")).statusCode());
+        assertEquals(400, b.call("POST", "/api/workouts", gym.formatted(today).replace("push_up", "inconnu")).statusCode());
+        assertEquals(400, b.call("POST", "/api/workouts", gym.formatted(today).replace("60.5", "900")).statusCode());
+
+        String run = "{\"date\":\"%s\",\"sport\":\"RUN\",\"title\":\"Footing\",\"done\":true,\"distanceM\":10200,\"steps\":[{\"minutes\":55,\"zone\":\"Z2\"}]}";
+        JsonNode footing = b.ok("POST", "/api/workouts", run.formatted(today));
+        assertEquals(10200, footing.get("distanceM").asInt());
+        assertEquals(400, b.call("POST", "/api/workouts", run.formatted(today).replace("10200", "0")).statusCode());
+    }
+
+    @Test
+    void objectifsEtTempsDEntrainementRealisables() throws Exception {
+        Browser b = new Browser().register();
+        b.ok("PUT", "/api/profile", PROFILE); // 50 min au 10 km, 8 h par semaine au plus
+        String marathon = "{\"name\":\"M\",\"date\":\"%s\",\"format\":\"MARATHON\",\"priority\":\"A\",\"targetSec\":%d}";
+        JsonNode easy = b.ok("POST", "/api/races/check", marathon.formatted(today.plusWeeks(16), 5 * 3600));
+        assertEquals("EASY", easy.get("verdict").asString());
+        assertTrue(easy.get("predictedSec").asInt() > 3 * 3600);
+        assertEquals("IMPOSSIBLE", b.ok("POST", "/api/races/check", marathon.formatted(today.plusWeeks(16), 9000)).get("verdict").asString());
+        assertEquals(400, b.call("POST", "/api/races", marathon.formatted(today.plusWeeks(16), 9000)).statusCode()); // 2 h 30 : refusé
+        long id = b.ok("POST", "/api/races", marathon.formatted(today.plusWeeks(16), 4 * 3600)).get("id").asLong();
+        assertNotNull(b.ok("GET", "/api/plan", null).get("feasibility").get(String.valueOf(id)).get("verdict"));
+
+        // Trop de séances pour le temps maximum : refusé, avec le minimum nécessaire.
+        String busy = PROFILE.replace("\"maxHr\":190}", "\"maxHr\":190,\"sessions\":{\"RUN\":6,\"STRENGTH\":3,\"SWIM\":2}}").replace("\"maxWeeklyMinutes\":480", "\"maxWeeklyMinutes\":240");
+        assertTrue(b.ok("POST", "/api/profile/check", busy).get("minimumWeekMinutes").asInt() > 240);
+        assertEquals(400, b.call("PUT", "/api/profile", busy).statusCode());
+    }
+
+    @Test
     void leCoachModifieLePlanEtLeRecalculLeGarde() throws Exception {
         Browser b = new Browser().register();
+        subscribe(b);
         b.ok("PUT", "/api/profile", PROFILE);
         b.ok("POST", "/api/races", race("10 km", 70, "RUN_10K"));
         JsonNode target = b.ok("GET", "/api/plan", null).get("workouts").valueStream()
@@ -311,5 +387,94 @@ class ApiTest {
         assertEquals(400, b.call("POST", "/api/coach/messages", "{\"text\":\"\"}").statusCode());
         b.ok("DELETE", "/api/coach", null);
         assertEquals(0, b.ok("GET", "/api/coach", null).get("messages").size());
+    }
+
+    @Test
+    void coachReserveAuxAbonnesAvecQuotaEtAdminSansGardeFou() throws Exception {
+        Browser b = new Browser().register();
+        b.ok("PUT", "/api/profile", PROFILE);
+        assertFalse(b.ok("GET", "/api/me", null).get("subscribed").asBoolean());
+        assertFalse(b.ok("GET", "/api/coach", null).get("subscribed").asBoolean());
+        assertEquals(403, b.call("POST", "/api/coach/messages", "{\"text\":\"Salut\"}").statusCode());
+
+        subscribe(b);
+        assertTrue(b.ok("GET", "/api/me", null).get("subscribed").asBoolean());
+        for (int i = 0; i < 3; i++) b.ok("POST", "/api/coach/messages", "{\"text\":\"Salut\"}");
+        assertEquals(429, b.call("POST", "/api/coach/messages", "{\"text\":\"Encore\"}").statusCode());
+        b.ok("DELETE", "/api/coach", null); // effacer l'historique ne rend pas de messages
+        assertEquals(429, b.call("POST", "/api/coach/messages", "{\"text\":\"Encore\"}").statusCode());
+        assertEquals(0, b.ok("GET", "/api/coach", null).get("remainingToday").asInt());
+
+        // L'administrateur : abonné d'office, sans quota, et il peut garder un objectif ou un temps jugés impossibles.
+        Browser admin = new Browser();
+        admin.email = ADMIN;
+        admin.register();
+        JsonNode me = admin.ok("GET", "/api/me", null);
+        assertTrue(me.get("admin").asBoolean() && me.get("subscribed").asBoolean());
+        assertFalse(b.ok("GET", "/api/me", null).get("admin").asBoolean());
+        String busy = PROFILE.replace("\"maxHr\":190}", "\"maxHr\":190,\"sessions\":{\"RUN\":6,\"STRENGTH\":3,\"SWIM\":2}}").replace("\"maxWeeklyMinutes\":480", "\"maxWeeklyMinutes\":240");
+        admin.ok("PUT", "/api/profile", busy);
+        for (int i = 0; i < 4; i++) admin.ok("POST", "/api/coach/messages", "{\"text\":\"Salut\"}");
+        assertTrue(admin.ok("GET", "/api/coach", null).get("remainingToday").isNull());
+        String marathon = "{\"name\":\"M\",\"date\":\"%s\",\"format\":\"MARATHON\",\"priority\":\"A\",\"targetSec\":9000}".formatted(today.plusWeeks(16));
+        assertEquals("IMPOSSIBLE", admin.ok("POST", "/api/races/check", marathon).get("verdict").asString());
+        admin.ok("POST", "/api/races", marathon);
+        b.ok("PUT", "/api/profile", PROFILE);
+        assertEquals(400, b.call("POST", "/api/races", marathon).statusCode());
+
+        // Espace admin : invisible pour les autres, il offre ou retire l'abonnement.
+        assertEquals(404, b.call("GET", "/api/admin/users", null).statusCode());
+        JsonNode account = admin.ok("GET", "/api/admin/users", null).valueStream()
+                .filter(u -> u.get("email").asString().equals(b.email)).findFirst().orElseThrow();
+        String path = "/api/admin/users/" + account.get("id").asLong() + "/subscription";
+        assertEquals(404, b.call("PUT", path, "{\"until\":null}").statusCode());
+        assertEquals(400, admin.call("PUT", path, "{\"until\":\"%s\"}".formatted(today.minusDays(1))).statusCode());
+        assertFalse(admin.ok("PUT", path, "{\"until\":null}").get("subscribed").asBoolean());
+        assertFalse(b.ok("GET", "/api/me", null).get("subscribed").asBoolean());
+        assertEquals(403, b.call("POST", "/api/coach/messages", "{\"text\":\"Salut\"}").statusCode());
+        assertTrue(admin.ok("PUT", path, "{\"until\":\"%s\"}".formatted(today.plusYears(1))).get("subscribed").asBoolean());
+        assertTrue(b.ok("GET", "/api/me", null).get("subscribed").asBoolean());
+    }
+
+    @Test
+    void bilanDeLaSemaineRegleLaSuiteEtLeCoachRelit() throws Exception {
+        Browser b = new Browser().register();
+        b.ok("PUT", "/api/profile", PROFILE);
+        b.ok("POST", "/api/races", race("10 km", 70, "RUN_10K"));
+        subscribe(b);
+        // Recule de deux semaines les séances des deux semaines à venir : la semaine passée a des séances prévues, aucune faite.
+        LocalDate monday = today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY));
+        long userId = db.queryForObject("select id from app_user where email = ?", Long.class, b.email);
+        assertTrue(db.update("update workout set date = date - 14 where user_id = ? and date < ?", userId, java.sql.Date.valueOf(monday.plusWeeks(2))) > 0);
+        long later = b.ok("GET", "/api/plan", null).get("workouts").valueStream()
+                .filter(w -> LocalDate.parse(w.get("date").asString()).isAfter(today.plusDays(7))).findFirst().orElseThrow().get("id").asLong();
+
+        SCRIPT.add((message, tools) -> {
+            assertTrue(message.contains("<bilan_automatique>") && message.contains("allégée"));
+            // La relecture ne touche que les 7 prochains jours.
+            assertThrows(CoachModel.ToolError.class, () -> tools.call("move_workout", Map.of("id", later, "date", today.plusDays(10).toString())));
+            return "Semaine blanche : on allège pour repartir.";
+        });
+        JsonNode first = b.ok("POST", "/api/week-review", null);
+        assertTrue(first.get("created").asBoolean());
+        JsonNode review = first.get("review");
+        assertEquals("EASE", review.get("adjust").asString());
+        assertEquals(0, review.get("sessionsDone").asInt());
+        assertTrue(review.get("sessionsPlanned").asInt() > 0);
+        assertEquals("Semaine blanche : on allège pour repartir.", first.get("coach").get("content").asString());
+
+        JsonNode again = b.ok("POST", "/api/week-review", null); // une fois par semaine
+        assertFalse(again.get("created").asBoolean());
+        assertTrue(again.get("coach").isNull());
+        assertEquals(1, b.ok("GET", "/api/coach", null).get("messages").size());
+        b.ok("POST", "/api/coach/messages", "{\"text\":\"Merci\"}"); // deux messages du coach de suite : l'historique est fusionné
+
+        // Sans historique ni abonnement : bilan vide, pas de coach.
+        Browser c = new Browser().register();
+        assertEquals(204, c.call("POST", "/api/week-review", null).statusCode()); // pas de profil
+        c.ok("PUT", "/api/profile", PROFILE);
+        JsonNode empty = c.ok("POST", "/api/week-review", null);
+        assertTrue(empty.get("review").get("message").isNull());
+        assertTrue(empty.get("coach").isNull());
     }
 }

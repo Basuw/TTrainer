@@ -3,6 +3,8 @@ package fr.ttrainer.plan;
 import fr.ttrainer.account.User;
 import fr.ttrainer.account.UserRepository;
 import fr.ttrainer.common.ApiException;
+import fr.ttrainer.engine.Exercises;
+import fr.ttrainer.engine.Feasibility;
 import fr.ttrainer.plan.Dto.PlanDto;
 import fr.ttrainer.plan.Dto.ProfileDto;
 import fr.ttrainer.plan.Dto.RaceDto;
@@ -29,6 +31,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api")
@@ -51,6 +54,14 @@ class PlanController {
     @PutMapping("/profile")
     ProfileDto saveProfile(@AuthenticationPrincipal String user, @Valid @RequestBody ProfileDto body) { return service.saveProfile(id(user), body); }
 
+    /** Temps minimum par semaine pour les séances demandées, avant d'enregistrer le profil. */
+    @PostMapping("/profile/check")
+    Dto.ProfileCheck checkProfile(@AuthenticationPrincipal String user, @Valid @RequestBody ProfileDto body) { return service.checkProfile(id(user), body); }
+
+    /** Faisabilité d'un objectif, avant de l'enregistrer. */
+    @PostMapping("/races/check")
+    Feasibility.Check checkRace(@AuthenticationPrincipal String user, @Valid @RequestBody RaceDto body) { return service.checkRace(id(user), body); }
+
     @GetMapping("/plan")
     PlanDto plan(@AuthenticationPrincipal String user) { return service.plan(id(user)); }
 
@@ -71,6 +82,10 @@ class PlanController {
     WorkoutDto patchWorkout(@AuthenticationPrincipal String user, @PathVariable long workoutId, @RequestBody WorkoutPatch body) {
         return service.patch(id(user), workoutId, body);
     }
+
+    /** Base d'exercices de renforcement : muscles, matériel, conseils. */
+    @GetMapping("/exercises")
+    List<Exercises.Exercise> exercises() { return Exercises.all(); }
 
     @PostMapping("/workouts")
     @ResponseStatus(HttpStatus.CREATED)

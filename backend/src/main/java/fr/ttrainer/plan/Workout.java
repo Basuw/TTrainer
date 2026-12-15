@@ -53,6 +53,9 @@ public class Workout {
     public Integer feedbackRpe;
     public Integer feedbackFeel;
     public String feedbackNote;
+    /** Détail saisi à la main (muscles, exercices, séries) ; null pour une séance du plan. */
+    @Convert(converter = LogConverter.class)
+    public Dto.WorkoutLog log;
 
     static Workout of(long userId, PlannedWorkout p) {
         Workout w = new Workout();
@@ -72,6 +75,16 @@ public class Workout {
     }
 
     static String slot(PlannedWorkout p) { return p.date() + "-" + p.sport() + "-" + p.type(); }
+
+    static class LogConverter implements AttributeConverter<Dto.WorkoutLog, String> {
+        private static final JsonMapper JSON = JsonMapper.shared();
+
+        @Override
+        public String convertToDatabaseColumn(Dto.WorkoutLog log) { return log == null ? null : JSON.writeValueAsString(log); }
+
+        @Override
+        public Dto.WorkoutLog convertToEntityAttribute(String json) { return json == null ? null : JSON.readValue(json, Dto.WorkoutLog.class); }
+    }
 
     static class BlocksConverter implements AttributeConverter<List<Block>, String> {
         private static final JsonMapper JSON = JsonMapper.shared();

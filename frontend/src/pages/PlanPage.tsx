@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
-import { api, type Plan, type Sport, type Workout, type ZoneName } from '../api'
+import { Link, useSearchParams } from 'react-router'
+import { api, type Plan, type Workout } from '../api'
 import { useApp } from '../context'
-import { addDays, capital, DAY_NAMES, minutes, monday, PHASES, shortDate, SPORTS } from '../format'
-import { Field, Form, Icon, Segmented, useAction, WorkoutRow } from '../ui'
+import { addDays, capital, DAY_NAMES, minutes, monday, PHASES, shortDate } from '../format'
+import { Icon, useAction, WorkoutRow } from '../ui'
+import { AddActivity } from './AddActivity'
 
 export function PlanPage() {
   const { plan, reload } = useApp()
@@ -66,15 +67,15 @@ export function PlanPage() {
             </p>
           </div>
           <div className="week-nav">
-            <button onClick={() => setAdding(adding ? null : (start <= plan.today ? plan.today : start))} aria-expanded={adding !== null}>
-              <Icon name="plus" /> Séance
+            <button onClick={() => setAdding(start <= plan.today && addDays(start, 6) >= plan.today ? plan.today : start)} aria-haspopup="dialog">
+              <Icon name="plus" /> Activité
             </button>
             <button disabled={index === 0} onClick={() => select(plan.weeks[index - 1].start)} aria-label="Semaine précédente">←</button>
             {start !== current && plan.weeks.some((w) => w.start === current) && <button onClick={() => select(current)}>Cette semaine</button>}
             <button disabled={index === plan.weeks.length - 1} onClick={() => select(plan.weeks[index + 1].start)} aria-label="Semaine suivante">→</button>
           </div>
         </header>
-        {adding && <section className="panel"><h3>Ajouter une séance</h3><AddWorkout date={adding} onDone={() => setAdding(null)} /></section>}
+        {adding && <AddActivity date={adding} onClose={() => setAdding(null)} />}
         {error && <p className="error" role="alert">{error}</p>}
         <ol className="week">
           {days.map((day) => (
@@ -103,57 +104,6 @@ export function PlanPage() {
         </ol>
       </section>
     </>
-  )
-}
-
-const KINDS: Sport[] = ['RUN', 'BIKE', 'SWIM', 'STRENGTH', 'OTHER']
-const EFFORTS: [ZoneName, string][] = [['Z2', 'Facile'], ['Z3', 'Modérée'], ['Z4', 'Intense']]
-
-/** Ajout d'une séance à la main, en un seul bloc. Pour une séance détaillée, le coach la construit. */
-function AddWorkout({ date: initial, onDone }: { date: string; onDone: () => void }) {
-  const { plan, reload } = useApp()
-  const navigate = useNavigate()
-  const [date, setDate] = useState(initial)
-  const [sport, setSport] = useState<Sport>('STRENGTH')
-  const [title, setTitle] = useState('')
-  const [duration, setDuration] = useState('45')
-  const [zone, setZone] = useState<ZoneName>('Z2')
-  const kind = sport === 'OTHER' ? title.trim() || 'sport' : SPORTS[sport].toLowerCase()
-  return (
-    <Form submit="Ajouter la séance" label="Ajouter une séance" onSubmit={async () => {
-      const min = Number(duration)
-      if (!Number.isInteger(min) || min < 5 || min > 480) throw new Error('Indique une durée entre 5 et 480 minutes.')
-      const name = title.trim() || SPORTS[sport]
-      await api('POST', '/workouts', { date, sport, title: name, steps: [{ label: name, minutes: min, zone }] })
-      await reload()
-      onDone()
-    }} extra={(
-      <>
-        <button type="button" onClick={() => navigate('/coach', {
-          state: { draft: `Crée-moi une séance de ${kind} le ${shortDate(date)}, d'environ ${duration} min.` },
-        })}>Demander au coach</button>
-        <button type="button" className="ghost" onClick={onDone}>Annuler</button>
-      </>
-    )}>
-      <Field label="Date">
-        {(id) => <input id={id} type="date" required min={plan.today} value={date} onChange={(e) => setDate(e.target.value)} />}
-      </Field>
-      <Field label="Sport">
-        {(id) => (
-          <select id={id} value={sport} onChange={(e) => setSport(e.target.value as Sport)}>
-            {KINDS.map((k) => <option key={k} value={k}>{k === 'OTHER' ? 'Autre sport' : SPORTS[k]}</option>)}
-          </select>
-        )}
-      </Field>
-      <Field label={sport === 'OTHER' ? 'Quel sport ?' : 'Titre (facultatif)'}>
-        {(id) => <input id={id} required={sport === 'OTHER'} maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)}
-          placeholder={sport === 'OTHER' ? 'Escalade, foot, yoga…' : SPORTS[sport]} />}
-      </Field>
-      <Field label="Durée en minutes">
-        {(id) => <input id={id} type="number" required min={5} max={480} step={5} value={duration} onChange={(e) => setDuration(e.target.value)} />}
-      </Field>
-      <Segmented label="Intensité" value={zone} options={EFFORTS} onChange={setZone} />
-    </Form>
   )
 }
 

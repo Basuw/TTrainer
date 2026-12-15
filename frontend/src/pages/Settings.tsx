@@ -3,10 +3,11 @@ import { api, type Profile } from '../api'
 import { useApp } from '../context'
 import { type Draft, FixedSection, fromProfile, ReferencesSection, SessionsSection, SportsSection, TimeSection, toProfile } from '../profile'
 import { applyTheme, currentTheme, type Theme, THEMES } from '../theme'
+import { Link } from 'react-router'
 import { Field, Form, Segmented, useAction } from '../ui'
 
 export function Settings() {
-  const { reload } = useApp()
+  const { me, reload } = useApp()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [saved, setSaved] = useState(false)
   const { error, run } = useAction()
@@ -22,6 +23,13 @@ export function Settings() {
         <p className="eyebrow">Ton compte et ton profil</p>
         <h1>Réglages</h1>
       </header>
+      {me.admin && (
+        <section className="panel">
+          <h2>Administrateur</h2>
+          <p className="help">Comptes, abonnements offerts. Ton compte n'a ni quota ni garde-fou bloquant.</p>
+          <Link className="button" to="/admin">Ouvrir l'espace admin</Link>
+        </section>
+      )}
       <AppearanceSection />
       <CalendarSection />
       {error && <p className="error" role="alert">{error}</p>}

@@ -41,4 +41,9 @@ ttrainer:
   ai:
     # Sans clé, le coach est désactivé et le reste de l'app fonctionne.
     api-key: ${ANTHROPIC_API_KEY:}
-    model: ${AI_MODEL:claude-opus-5-5}
+    model: ${AI_MODEL:claude-haiku-5-5}
+  coach:
+    # Messages au coach par compte et par jour (l'administrateur n'a pas de limite).
+    daily-messages: ${COACH_DAILY_MESSAGES:20}
+  # Compte administrateur : abonnement offert, passe outre les garde-fous. Vide : aucun.
+  admin-email: ${ADMIN_EMAIL:}

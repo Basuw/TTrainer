@@ -1,6 +1,7 @@
 package fr.ttrainer.plan;
 
 import fr.ttrainer.engine.Block;
+import fr.ttrainer.engine.Feasibility;
 import fr.ttrainer.engine.FixedActivity;
 import fr.ttrainer.engine.Level;
 import fr.ttrainer.engine.Priority;
@@ -68,10 +69,10 @@ public final class Dto {
 
     public record WorkoutDto(long id, String slot, LocalDate date, Sport sport, WorkoutType type, String title, String purpose, int durationMin,
                              Integer distanceM, List<Block> blocks, Workout.Status status, Long raceId, Workout.Origin origin,
-                             boolean locked, Integer feedbackRpe, Integer feedbackFeel, String feedbackNote) {
+                             boolean locked, Integer feedbackRpe, Integer feedbackFeel, String feedbackNote, WorkoutLog log) {
         public static WorkoutDto of(Workout w) {
             return new WorkoutDto(w.id, w.slot, w.date, w.sport, w.type, w.title, w.purpose, w.durationMin, w.distanceM, w.blocks, w.status,
-                    w.raceId, w.origin, w.locked, w.feedbackRpe, w.feedbackFeel, w.feedbackNote);
+                    w.raceId, w.origin, w.locked, w.feedbackRpe, w.feedbackFeel, w.feedbackNote, w.log);
         }
     }
 
@@ -83,8 +84,41 @@ public final class Dto {
     /** Une étape d'une séance écrite à la main ou par le coach : durée et zone d'effort. */
     public record StepInput(String label, int minutes, Zone zone) {}
 
-    /** Séance ajoutée à la main ou par le coach. */
-    public record NewWorkout(LocalDate date, Sport sport, String title, String purpose, List<StepInput> steps) {}
+    /**
+     * Séance ajoutée à la main ou par le coach. {@code done} : activité déjà faite (date passée permise), avec sa distance
+     * réelle et son détail facultatif.
+     */
+    public record NewWorkout(LocalDate date, Sport sport, String title, String purpose, List<StepInput> steps,
+                             Boolean done, Integer distanceM, WorkoutLog log) {
+        public boolean isDone() { return Boolean.TRUE.equals(done); }
 
-    public record PlanDto(LocalDate today, List<Week> weeks, List<String> warnings, List<RaceDto> races, List<WorkoutDto> workouts) {}
+        public NewWorkout(LocalDate date, Sport sport, String title, String purpose, List<StepInput> steps) {
+            this(date, sport, title, purpose, steps, false, null, null);
+        }
+    }
+
+    /** Détail d'une activité, extensible : muscles travaillés (ids de la base d'exercices), exercices et séries. */
+    public record WorkoutLog(List<String> muscles, List<ExerciseLog> exercises) {}
+
+    public record ExerciseLog(String exercise, List<SetLog> sets) {}
+
+    /** Une série. Tout est facultatif : répétitions, charge en kg, durée en secondes (gainage). */
+    public record SetLog(Integer reps, Double weightKg, Integer seconds) {}
+
+    public record PlanDto(LocalDate today, List<Week> weeks, List<String> warnings, List<RaceDto> races, List<WorkoutDto> workouts,
+                          Map<Long, Feasibility.Check> feasibility) {}
+
+    /** Temps minimum par semaine pour les séances voulues, et le format de course qui le fixe. */
+    public record ProfileCheck(int minimumWeekMinutes, RaceFormat format) {}
+
+    /** Bilan de la semaine passée. {@code weekStart} : lundi de la semaine réglée. {@code message} : null s'il n'y avait rien à juger. */
+    public record WeekReviewDto(LocalDate weekStart, int plannedMin, int doneMin, int sessionsPlanned, int sessionsDone, Double feel,
+                                fr.ttrainer.engine.Adjust adjust, String message) {
+        static WeekReviewDto of(WeekReview r) {
+            return new WeekReviewDto(r.weekStart, r.plannedMin, r.doneMin, r.sessionsPlanned, r.sessionsDone, r.feel, r.adjust, r.message);
+        }
+    }
+
+    /** {@code created} : le bilan vient d'être fait (le plan a pu changer). */
+    public record ReviewResult(WeekReviewDto review, boolean created) {}
 }

@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
-import { api, ApiError, type Me, type Plan } from './api'
+import { api, ApiError, type Me, type Plan, type WeekReviewResult } from './api'
 import { AppContext } from './context'
 import { MODULES } from './modules'
 import { Icon } from './ui'
 import { Auth } from './pages/Auth'
 import { Onboarding } from './pages/Onboarding'
 import { WorkoutPage } from './pages/WorkoutPage'
+import { Admin } from './pages/Admin'
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined)
   const [plan, setPlan] = useState<Plan | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [review, setReview] = useState<WeekReviewResult | null>(null)
 
   const loadPlan = useCallback(async () => {
     try {
@@ -35,19 +37,30 @@ export function App() {
 
   useEffect(() => void loadMe(), [loadMe])
 
+  // Bilan de la semaine passée : fait une fois par semaine côté serveur, à la première ouverture. Il peut régler la semaine.
+  const loadReview = useCallback(async () => {
+    try {
+      const result = await api<WeekReviewResult | undefined>('POST', '/week-review')
+      setReview((previous) => result && !result.coach && previous?.coach ? { ...result, coach: previous.coach } : result ?? null)
+      if (result?.created && (result.review.adjust || result.coach?.actions.length)) await loadPlan()
+    } catch {
+      // Sans bilan, l'app fonctionne : on réessaiera à la prochaine ouverture.
+    }
+  }, [loadPlan])
+
   useEffect(() => {
-    if (me?.hasProfile) void loadPlan()
+    if (me?.hasProfile) void loadPlan().then(loadReview)
     if (!me) setPlan(null)
-  }, [me, loadPlan])
+  }, [me, loadPlan, loadReview])
 
   // Au retour sur l'app, le jour ou le plan ont pu changer sur un autre appareil.
   useEffect(() => {
     const refresh = () => {
-      if (document.visibilityState === 'visible' && me?.hasProfile) void loadPlan()
+      if (document.visibilityState === 'visible' && me?.hasProfile) void loadPlan().then(loadReview)
     }
     document.addEventListener('visibilitychange', refresh)
     return () => document.removeEventListener('visibilitychange', refresh)
-  }, [me, loadPlan])
+  }, [me, loadPlan, loadReview])
 
   if (error && (me === undefined || (me?.hasProfile && !plan))) {
     return (
@@ -63,7 +76,7 @@ export function App() {
   if (!plan) return <Loading />
 
   return (
-    <AppContext value={{ me, plan, reload: loadPlan, signedOut: () => setMe(null) }}>
+    <AppContext value={{ me, plan, review, reload: loadPlan, signedOut: () => setMe(null) }}>
       <Routes>
         <Route element={<Layout />}>
           {MODULES.map((m) => m.path === '/'
@@ -71,6 +84,7 @@ export function App() {
             : <Route key={m.path} path={m.path.slice(1)} element={m.element} />)}
           <Route path="seance/:id" element={<WorkoutPage />} />
           <Route path="forme" element={<Navigate to="/profil" replace />} />
+          <Route path="admin" element={me.admin ? <Admin /> : <Navigate to="/" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>

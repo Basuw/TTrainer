@@ -53,7 +53,7 @@ class AccountController {
 
     record Deletion(@NotNull(message = "Indique ton mot de passe.") String password) {}
 
-    record Me(String email, boolean hasProfile) {}
+    record Me(String email, boolean hasProfile, boolean subscribed, boolean admin) {}
 
     private final UserRepository users;
     private final PasswordEncoder encoder;
@@ -63,11 +63,13 @@ class AccountController {
     private final ActivityService activities;
     private final ProgressService progress;
     private final CoachService coach;
+    private final Access access;
     private final Clock clock;
     private final String decoyHash;
 
     AccountController(UserRepository users, PasswordEncoder encoder, SecurityContextRepository contexts, RateLimiter limiter,
-                      PlanService plans, ActivityService activities, ProgressService progress, CoachService coach, Clock clock) {
+                      PlanService plans, ActivityService activities, ProgressService progress, CoachService coach, Clock clock, Access access) {
+        this.access = access;
         this.activities = activities;
         this.progress = progress;
         this.coach = coach;
@@ -99,7 +101,7 @@ class AccountController {
             throw new ApiException(HttpStatus.CONFLICT, "Un compte existe déjà avec cette adresse. Connecte-toi.");
         }
         open(user, request, response);
-        return new Me(user.email, false);
+        return new Me(user.email, false, access.subscribed(user), access.admin(user));
     }
 
     @PostMapping("/auth/login")
@@ -114,13 +116,13 @@ class AccountController {
         if (user == null || !ok) throw new ApiException(HttpStatus.UNAUTHORIZED, "Adresse e-mail ou mot de passe incorrect.");
         limiter.reset(key);
         open(user, request, response);
-        return new Me(user.email, plans.profile(user.id).isPresent());
+        return new Me(user.email, plans.profile(user.id).isPresent(), access.subscribed(user), access.admin(user));
     }
 
     @GetMapping("/me")
     Me me(@AuthenticationPrincipal String userId) {
         User user = find(userId);
-        return new Me(user.email, plans.profile(user.id).isPresent());
+        return new Me(user.email, plans.profile(user.id).isPresent(), access.subscribed(user), access.admin(user));
     }
 
     @GetMapping("/me/export")

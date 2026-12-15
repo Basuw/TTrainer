@@ -147,7 +147,7 @@ class PlanEngineTest {
     void seancesFixesNombreParDisciplineEtMuscu() {
         List<FixedActivity> fixed = List.of(new FixedActivity(TUESDAY, Sport.RUN, "Club", 60, Intensity.HARD),
                 new FixedActivity(WEDNESDAY, Sport.OTHER, "Foot", 90, Intensity.HARD));
-        Athlete a = new Athlete(Level.INTERMEDIATE, 300, 480, AVAILABILITIES.get(4), SUNDAY, 10000, 3000, null, null, 190,
+        Athlete a = new Athlete(Level.INTERMEDIATE, 700, 800, AVAILABILITIES.get(4), SUNDAY, 10000, 3000, null, null, 190,
                 Map.of(Sport.RUN, 4, Sport.STRENGTH, 2), fixed);
         Goal race = goal(1, RaceFormat.HALF_MARATHON, START.plusDays(83), Priority.A);
         Plan plan = PlanEngine.generate(a, List.of(race), START);
@@ -185,7 +185,7 @@ class PlanEngineTest {
 
     @Test
     void natationEtVeloEnComplementPourUnCoureur() {
-        Athlete a = new Athlete(Level.INTERMEDIATE, 300, 480, AVAILABILITIES.get(4), SUNDAY, 10000, 3000, null, null, 190,
+        Athlete a = new Athlete(Level.INTERMEDIATE, 700, 800, AVAILABILITIES.get(4), SUNDAY, 10000, 3000, null, null, 190,
                 Map.of(Sport.RUN, 3, Sport.SWIM, 2, Sport.BIKE, 1), List.of());
         Goal race = goal(1, RaceFormat.RUN_10K, START.plusDays(69), Priority.A);
         Plan plan = PlanEngine.generate(a, List.of(race), START);
@@ -295,5 +295,111 @@ class PlanEngineTest {
         var parts = List.of(new SessionLibrary.Part(6, List.of(new SessionLibrary.Piece("x", Zone.Z4, 600), new SessionLibrary.Piece("r", Zone.Z1, 120))));
         int total = WorkoutFactory.fit(parts, 1800).stream().mapToInt(SessionLibrary.Part::totalSec).sum();
         assertTrue(total <= 1800 * 1.25, String.valueOf(total));
+    }
+
+    @Test
+    void decoupageSelonLaDureeDePreparation() {
+        assertArrayEquals(new int[]{0, 0, 3}, PlanEngine.split(3, .9, RaceFormat.RUN_10K));
+        int[] shortFit = PlanEngine.split(6, .9, RaceFormat.RUN_10K);
+        assertEquals(0, shortFit[0]); // en forme : pas de foncier sur une préparation courte
+        assertTrue(shortFit[2] >= 2);
+        assertEquals(1, PlanEngine.split(6, .3, RaceFormat.RUN_10K)[0]);
+        int[] longPrep = PlanEngine.split(22, .9, RaceFormat.RUN_10K);
+        assertEquals(6, longPrep[2]); // spécifique plafonné, le surplus va au foncier
+        assertTrue(longPrep[0] > longPrep[1]);
+        for (int training = 1; training <= 30; training++) {
+            for (double form : new double[]{.2, .7, 1}) {
+                int[] s = PlanEngine.split(training, form, RaceFormat.MARATHON);
+                assertEquals(training, s[0] + s[1] + s[2], training + " " + form);
+                assertTrue(s[0] >= 0 && s[1] >= 0 && s[2] >= 1, training + " " + form);
+            }
+        }
+    }
+
+    @Test
+    void seancesDePisteEnDistanceAvecAllurePrecise() {
+        Athlete a = athlete(Level.INTERMEDIATE, 300, 480, AVAILABILITIES.get(4)); // 10 km en 50 min
+        Plan plan = PlanEngine.generate(a, List.of(goal(1, RaceFormat.RUN_10K, START.plusWeeks(12).plusDays(6), Priority.A)), START);
+        PlannedWorkout vma = plan.workouts().stream().filter(w -> w.title().equals("400 m à VMA")).findFirst().orElseThrow();
+        Step rep = vma.blocks().get(1).steps().getFirst();
+        assertTrue(rep.byDistance());
+        assertEquals(400, rep.distanceM());
+        int pace10k = 300; // 50 min sur 10 km
+        assertTrue(rep.low() < pace10k - 15, "le 400 m se court nettement plus vite que l'allure 10 km : " + rep.low());
+        PlannedWorkout specific = plan.workouts().stream().filter(w -> w.title().equals("Allure course : 1000 m")).findFirst().orElseThrow();
+        Step km = specific.blocks().get(1).steps().getFirst();
+        assertEquals(1000, km.distanceM());
+        assertEquals(pace10k, (km.low() + km.high()) / 2, 1);
+        // Les séances clés montent en VMA au début, en allure course à la fin.
+        assertTrue(titles(plan, Sport.RUN, WorkoutType.QUALITY, Phase.BASE).contains("30/30"));
+        assertTrue(titles(plan, Sport.RUN, WorkoutType.QUALITY, Phase.BUILD).contains("Pyramide VMA"));
+        assertTrue(titles(plan, Sport.RUN, WorkoutType.QUALITY, Phase.SPECIFIC).contains("Pyramide allure course"));
+        // Le temps libre d'une séance clé ne gonfle pas l'échauffement au-delà de 25 min.
+        plan.workouts().stream().filter(w -> w.type() == WorkoutType.QUALITY && w.sport() == Sport.RUN)
+                .forEach(w -> assertTrue(w.blocks().getFirst().steps().getFirst().durationSec() <= 1500, w.title()));
+    }
+
+    @Test
+    void semiEtMarathonOntLeursSeancesSpecifiques() {
+        LocalDate race = START.plusWeeks(16).plusDays(6);
+        Athlete a = athlete(Level.INTERMEDIATE, 330, 540, AVAILABILITIES.get(4));
+        Plan half = PlanEngine.generate(a, List.of(goal(1, RaceFormat.HALF_MARATHON, race, Priority.A)), START);
+        assertTrue(titles(half, Sport.RUN, WorkoutType.QUALITY, Phase.SPECIFIC).stream().anyMatch(t -> t.startsWith("Allure course : ") && t.endsWith(" km")));
+        Plan marathon = PlanEngine.generate(a, List.of(goal(1, RaceFormat.MARATHON, race, Priority.A)), START);
+        Set<String> build = titles(marathon, Sport.RUN, WorkoutType.QUALITY, Phase.BUILD);
+        assertTrue(build.contains("Seuil") && !build.contains("30/30"), build.toString());
+    }
+
+    @Test
+    void leRenforcementRenvoieALaBaseDExercices() {
+        Athlete a = new Athlete(Level.INTERMEDIATE, 300, 480, AVAILABILITIES.get(4), SUNDAY, null, null, null, null, null,
+                Map.of(Sport.RUN, 4, Sport.STRENGTH, 1), List.of());
+        Plan plan = PlanEngine.generate(a, List.of(goal(1, RaceFormat.RUN_10K, START.plusWeeks(12).plusDays(6), Priority.A)), START);
+        List<PlannedWorkout> strength = plan.workouts().stream().filter(w -> w.sport() == Sport.STRENGTH).toList();
+        assertFalse(strength.isEmpty());
+        for (PlannedWorkout w : strength) {
+            List<Step> work = w.blocks().stream().skip(1).map(b -> b.steps().getFirst()).toList();
+            assertTrue(work.stream().allMatch(s -> s.exercise() != null && Exercises.exists(s.exercise())), w.title());
+            assertTrue(work.stream().allMatch(s -> s.label().startsWith(Exercises.get(s.exercise()).name())), w.title());
+        }
+    }
+
+    @Test
+    void moinsDeSeancesQuandLeTempsManqueJamaisDeSeanceVide() {
+        // 70.3 avec 6 h par semaine, 9 séances voulues et un club de 75 min le mercredi : tout ne tient pas.
+        Athlete a = new Athlete(Level.ADVANCED, 360, 720, EnumSet.allOf(DayOfWeek.class), SUNDAY, 10000, 2280, null, null, 190,
+                Map.of(Sport.SWIM, 2, Sport.BIKE, 2, Sport.RUN, 3, Sport.STRENGTH, 2),
+                List.of(new FixedActivity(WEDNESDAY, Sport.RUN, "Club", 75, Intensity.HARD)),
+                Map.of(Sport.SWIM, Level.BEGINNER, Sport.BIKE, Level.INTERMEDIATE, Sport.RUN, Level.ADVANCED, Sport.STRENGTH, Level.INTERMEDIATE));
+        Plan plan = PlanEngine.generate(a, List.of(goal(1, RaceFormat.TRI_L, START.plusWeeks(32).plusDays(6), Priority.A)), START);
+        Week first = plan.weeks().getFirst();
+        assertTrue(first.plannedMinutes() <= 360 * 1.1, "la semaine tient dans le temps déclaré : " + first);
+        assertTrue(count(plan, first, Sport.STRENGTH) < 2, "le renforcement cède la place quand le temps manque");
+        for (PlannedWorkout w : plan.workouts()) {
+            Week week = plan.weeks().stream().filter(x -> x.start().equals(PlanEngine.monday(w.date()))).findFirst().orElseThrow();
+            if (week.lighter() || week.phase() == Phase.TAPER || week.phase() == Phase.RACE || week.phase() == Phase.RECOVERY) continue;
+            if (w.type() == WorkoutType.LONG && w.sport() == Sport.RUN) assertTrue(w.durationMin() >= 50, "sortie longue trop courte : " + w.title() + " " + w.durationMin());
+            if (w.type() == WorkoutType.QUALITY && w.sport() == Sport.RUN) assertTrue(w.durationMin() >= 45, "fractionné trop court : " + w.durationMin());
+            if (w.sport() == Sport.RUN && w.type() == WorkoutType.EASY) assertTrue(w.durationMin() >= 30, "footing trop court : " + w.durationMin());
+        }
+        // Au pic, toutes les séances voulues reviennent.
+        Week peak = plan.weeks().stream().filter(w -> w.phase() == Phase.SPECIFIC && !w.lighter()).reduce((x, y) -> y).orElseThrow();
+        assertEquals(2, count(plan, peak, Sport.STRENGTH), peak.toString());
+        assertEquals(2, count(plan, peak, Sport.SWIM), peak.toString());
+        int minimum = PlanEngine.minimumWeek(a, RaceFormat.TRI_L);
+        assertTrue(minimum > 360 && minimum < 720, "temps minimum : " + minimum);
+    }
+
+    @Test
+    void unBilanDeSemaineFreineOuAllegeLaProgression() {
+        Athlete a = athlete(Level.INTERMEDIATE, 200, 480, AVAILABILITIES.get(3));
+        List<Goal> goals = List.of(goal(1, RaceFormat.MARATHON, START.plusWeeks(20), Priority.A));
+        List<Week> normal = PlanEngine.generate(a, goals, START).weeks();
+        List<Week> eased = PlanEngine.generate(a, goals, START, Map.of(START.plusWeeks(1), Adjust.EASE)).weeks();
+        List<Week> held = PlanEngine.generate(a, goals, START, Map.of(START.plusWeeks(1), Adjust.HOLD)).weeks();
+        assertEquals(normal.get(0).plannedMinutes(), eased.get(0).plannedMinutes()); // le passé ne bouge pas
+        assertTrue(eased.get(1).plannedMinutes() < held.get(1).plannedMinutes(), "allégée < maintenue");
+        assertTrue(held.get(1).plannedMinutes() < normal.get(1).plannedMinutes(), "maintenue < normale");
+        assertTrue(held.get(2).plannedMinutes() < normal.get(2).plannedMinutes(), "la progression repart d'un cran plus bas");
     }
 }

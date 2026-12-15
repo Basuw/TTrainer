@@ -4,19 +4,33 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Bibliothèque des séances clés de course à pied et de vélo, par phase, niveau et format de course.
+ * Bibliothèque des séances clés de course à pied et de vélo, par phase, objectif et niveau.
  * Chaque séance a une échelle de progression (un cran par étape de la phase). Méthode : docs/methode-entrainement.md.
  */
 final class SessionLibrary {
-    record Piece(String label, Zone zone, int sec) {}
+    /** Allure cible d'un effort de course, à partir de la course récente : l'allure qu'on tiendrait sur cette distance. */
+    enum Target {
+        SPEED(1500), VMA(3000), PACE_5K(5000), PACE_10K(10000), HALF(21097), MARATHON(42195);
+
+        final int raceM;
+
+        Target(int raceM) { this.raceM = raceM; }
+    }
+
+    /**
+     * Un effort ou une récupération. En distance quand {@code meters} est donné : la durée est alors estimée par la fabrique.
+     *
+     * @param target allure précise ; sinon la zone donne la cible
+     */
+    record Piece(String label, Zone zone, int sec, Integer meters, Target target) {
+        Piece(String label, Zone zone, int sec) { this(label, zone, sec, null, null); }
+    }
 
     record Part(int reps, List<Piece> pieces) {
         int totalSec() { return reps * pieces.stream().mapToInt(Piece::sec).sum(); }
     }
 
-    record Session(String title, String purpose, List<Part> parts) {
-        int totalSec() { return parts.stream().mapToInt(Part::totalSec).sum(); }
-    }
+    record Session(String title, String purpose, List<Part> parts) {}
 
     /** Une séance de la bibliothèque, déclinée selon le niveau et le cran de progression. */
     interface Recipe {
@@ -36,6 +50,12 @@ final class SessionLibrary {
         return ladder[stage.rung(ladder.length)];
     }
 
+    /** Valeur d'un tableau [niveau][cran]. */
+    private static int pick(int[][] byLevel, Level level, Stage stage) {
+        int[] ladder = byLevel[level.ordinal()];
+        return ladder[stage.rung(ladder.length)];
+    }
+
     private static <T> T by(Level level, T beginner, T intermediate, T advanced) {
         return switch (level) { case BEGINNER -> beginner; case INTERMEDIATE -> intermediate; case ADVANCED -> advanced; };
     }
@@ -46,15 +66,38 @@ final class SessionLibrary {
         return new Part(rep.reps, pieces);
     }
 
+    /** Répétitions en distance, à une allure cible ou à l'allure du jour J (zone RACE). */
+    private static Part meters(int reps, int meters, Target target, Zone zone, String effort, int recoverySec) {
+        return new Part(reps, List.of(new Piece(effort, zone, 0, meters, target), new Piece(JOG, Zone.Z1, recoverySec)));
+    }
+
     private static Part rest(String label, int sec) { return new Part(1, List.of(new Piece(label, Zone.Z1, sec))); }
 
     private static Session simple(String title, String purpose, Rep rep, String effort, Zone zone, String recovery) {
         return new Session(title, purpose, List.of(reps(rep, effort, zone, recovery)));
     }
 
+    /** Pyramide en distance : chaque palier suivi d'une récupération d'environ la moitié du temps d'effort. */
+    private static Session pyramid(String title, String purpose, int[] steps, Target target, Zone zone, String effort) {
+        List<Part> parts = new ArrayList<>();
+        for (int m : steps) parts.add(meters(1, m, target, zone, m + " m " + effort, Math.clamp(m * 3 / 20, 45, 150)));
+        return new Session(title, purpose, parts);
+    }
+
     // ---------------------------------------------------------------- course à pied
 
     private static final String JOG = "Trot de récupération";
+
+    /** Groupes d'objectifs : la nature des séances clés dépend surtout de la durée de la course. */
+    enum Group { SHORT, HALF, LONG }
+
+    static Group group(RaceFormat f) {
+        return switch (f) {
+            case RUN_5K, RUN_10K, TRI_S, TRI_M -> Group.SHORT;
+            case HALF_MARATHON, TRI_L -> Group.HALF;
+            default -> Group.LONG;
+        };
+    }
 
     private static final Rep[][] HILLS = {
             ladder(r(6, .5, 1.5), r(7, .5, 1.5), r(8, .5, 1.5), r(8, .5, 1.5)),
@@ -66,7 +109,7 @@ final class SessionLibrary {
             ladder(r(3, 10, 2), r(3, 12, 2), r(2, 20, 2), r(1, 30, 0))};
     private static final Rep[][] THRESHOLD = {
             ladder(r(3, 5, 2), r(4, 5, 2), r(3, 7, 2), r(4, 7, 2)),
-            ladder(r(4, 6, 2), r(4, 8, 2), r(3, 12, 2.5), r(2, 18, 3)),
+            ladder(r(4, 6, 2), r(3, 10, 2), r(3, 12, 2.5), r(2, 18, 3)),
             ladder(r(5, 6, 1.5), r(4, 10, 2), r(3, 15, 2), r(2, 20, 3))};
     private static final Rep[][] VO2 = {
             ladder(r(5, 2, 2), r(6, 2, 2), r(5, 3, 2.5), r(6, 3, 2.5)),
@@ -78,6 +121,10 @@ final class SessionLibrary {
             ladder(r(4, 1, 1.5), r(5, 1, 1.5), r(6, 1, 1.5), r(6, 1, 1.5)),
             ladder(r(6, 1.5, 2), r(6, 1.5, 2), r(8, 1.5, 2), r(8, 1.5, 2)),
             ladder(r(6, 2, 2.5), r(7, 2, 2.5), r(8, 2, 2.5), r(8, 2, 2.5))};
+    private static final int[][] SPRINTS_200 = {{8, 10, 10, 12}, {10, 12, 14, 16}, {12, 14, 16, 20}};
+    private static final int[][] REPS_400 = {{6, 7, 8, 10}, {8, 10, 10, 12}, {10, 12, 12, 15}};
+    private static final int[][] REPS_1000 = {{4, 4, 5, 5}, {5, 5, 6, 6}, {6, 6, 7, 8}};
+    private static final int[][] CONTINUOUS = {{10, 12, 15, 15}, {15, 18, 20, 20}, {20, 20, 25, 25}};
 
     private static final Recipe RUN_HILLS = (l, s) -> simple("Côtes courtes",
             "Renforcer la foulée et la puissance, sans fatigue acide. Monte en restant gainé, redescends en trottinant.",
@@ -101,6 +148,20 @@ final class SessionLibrary {
     private static final Recipe RUN_THRESHOLD = (l, s) -> simple("Seuil", "Repousser l'allure que tu peux tenir longtemps. Régulier du premier au dernier bloc.",
             step(THRESHOLD, l, s), "Allure seuil", Zone.Z4, JOG);
 
+    private static final Recipe RUN_THRESHOLD_PYRAMID = (l, s) -> {
+        boolean longer = s.rung(4) >= 2;
+        int[] minutes = by(l, longer ? new int[]{3, 5, 7, 5, 3} : new int[]{2, 4, 6, 4, 2},
+                longer ? new int[]{4, 6, 8, 6, 4} : new int[]{3, 5, 7, 5, 3},
+                longer ? new int[]{5, 7, 9, 7, 5} : new int[]{4, 6, 8, 6, 4});
+        List<Part> parts = new ArrayList<>();
+        for (int m : minutes) parts.add(reps(r(1, m, 1.5), m + " min allure seuil", Zone.Z4, JOG));
+        return new Session("Pyramide au seuil", "Rester au seuil sur des durées qui montent puis redescendent : la même allure du début à la fin.", parts);
+    };
+
+    private static final Recipe RUN_CONTINUOUS = (l, s) -> new Session("Seuil continu",
+            "Tenir l'allure seuil d'un seul bloc : concentration, respiration régulière, pas d'accélération à la fin.",
+            List.of(new Part(1, List.of(new Piece("Allure seuil, d'un bloc", Zone.Z4, pick(CONTINUOUS, l, s) * 60)))));
+
     private static final Recipe RUN_VO2 = (l, s) -> simple("Intervalles longs", "Développer la puissance aérobie (VO2max). Récupère en trottinant.",
             step(VO2, l, s), "Effort, allure 3-5 km", Zone.Z5, JOG);
 
@@ -109,10 +170,29 @@ final class SessionLibrary {
         List<Part> parts = new ArrayList<>();
         for (int i = 0; i < sets; i++) {
             if (i > 0) parts.add(rest("Récupération entre les séries", 180));
-            parts.add(reps(new Rep(n, 30, 30), "30 s vite", Zone.Z5, "30 s trot"));
+            parts.add(new Part(n, List.of(new Piece("30 s vite (VMA)", Zone.Z5, 30, null, Target.VMA), new Piece("30 s trot", Zone.Z1, 30))));
         }
         return new Session("30/30", "Accumuler du temps près de la VMA sans s'épuiser : relâché et régulier.", parts);
     };
+
+    private static final Recipe RUN_200 = (l, s) -> new Session("200 m vites",
+            "Travailler la vitesse et l'économie de course : rapide mais relâché, sans sprinter. Pense à une foulée haute et légère.",
+            List.of(meters(pick(SPRINTS_200, l, s), 200, Target.SPEED, Zone.Z5, "200 m vite et relâché", by(l, 90, 75, 75))));
+
+    private static final Recipe RUN_400 = (l, s) -> new Session("400 m à VMA",
+            "La séance de référence pour la VMA : même chrono sur chaque 400 m. Si le dernier est bien plus lent, tu es parti trop vite.",
+            List.of(meters(pick(REPS_400, l, s), 400, Target.VMA, Zone.Z5, "400 m à VMA", by(l, 90, 75, 60))));
+
+    private static final Recipe RUN_1000 = (l, s) -> new Session("1000 m",
+            "Développer la VO2max sur des efforts de 3 à 5 minutes, à l'allure d'un 5 km. Régularité avant tout.",
+            List.of(meters(pick(REPS_1000, l, s), 1000, Target.PACE_5K, Zone.Z5, "1000 m allure 5 km", by(l, 150, 120, 120))));
+
+    private static final Recipe RUN_VMA_PYRAMID = (l, s) -> pyramid("Pyramide VMA",
+            "Varier les distances à VMA : la récupération suit la longueur de l'effort. Même allure sur chaque palier.",
+            by(l, new int[]{200, 400, 600, 400, 200},
+                    new int[]{200, 400, 600, 800, 600, 400, 200},
+                    s.rung(4) >= 2 ? new int[]{200, 400, 600, 800, 1000, 800, 600, 400, 200} : new int[]{200, 400, 600, 800, 600, 400, 200}),
+            Target.VMA, Zone.Z5, "à VMA");
 
     private static final Recipe RUN_LONG_HILLS = (l, s) -> simple("Côtes longues",
             "Gagner en force et en puissance aérobie. Garde la même vitesse en haut qu'en bas.",
@@ -123,10 +203,10 @@ final class SessionLibrary {
         int threshold = by(l, 6, 8, 10), fast = new int[]{5, 6, 8, 8}[rung];
         return new Session("Seuil puis vitesse", "Courir vite sur de la fatigue : deux blocs au seuil, puis des accélérations.",
                 List.of(reps(new Rep(2, threshold * 60, 120), "Allure seuil", Zone.Z4, JOG), rest("Récupération", 180),
-                        reps(new Rep(fast, 60, 60), "1 min vite", Zone.Z5, JOG)));
+                        meters(fast, 300, Target.VMA, Zone.Z5, "300 m vite", 60)));
     };
 
-    /** Allure course, par distance : [niveau][cran]. Le triathlon suit la distance de sa course à pied. */
+    /** Allure course en durée, par distance : [niveau][cran]. Le triathlon suit la distance de sa course à pied. */
     private static Rep[][] racePace(RaceFormat f) {
         return switch (f) {
             case RUN_5K, TRI_S -> new Rep[][]{
@@ -157,6 +237,40 @@ final class SessionLibrary {
                 step(racePace(f), l, s), "Allure course", Zone.RACE, JOG);
     }
 
+    /** Spécifique 5 et 10 km : des 1000 m à l'allure du jour J, de plus en plus nombreux, récupération de plus en plus courte. */
+    private static Recipe runRaceKilometers(RaceFormat f) {
+        boolean five = f == RaceFormat.RUN_5K || f == RaceFormat.TRI_S;
+        int[][] reps = five ? new int[][]{{3, 4, 4, 5}, {4, 5, 5, 6}, {5, 6, 6, 7}} : new int[][]{{4, 5, 5, 6}, {5, 6, 7, 8}, {6, 7, 8, 10}};
+        return (l, s) -> new Session("Allure course : 1000 m",
+                "Caler l'allure du jour J au kilomètre près. La récupération raccourcit au fil des semaines : c'est l'allure qui doit devenir facile." + raceNote(f),
+                List.of(meters(pick(reps, l, s), 1000, null, Zone.RACE, "1000 m allure course", Math.max(60, by(l, 120, 90, 75) - s.rung(4) * 10))));
+    }
+
+    private static Recipe runRacePyramid(RaceFormat f) {
+        return (l, s) -> pyramid("Pyramide allure course",
+                "Des paliers à l'allure du jour J : allonger sans accélérer, puis tenir la même allure en redescendant." + raceNote(f),
+                by(l, new int[]{400, 800, 1200, 800, 400}, new int[]{500, 1000, 1500, 1000, 500},
+                        s.rung(4) >= 2 ? new int[]{500, 1000, 1500, 2000, 1500, 1000, 500} : new int[]{500, 1000, 1500, 1000, 500}),
+                null, Zone.RACE, "allure course");
+    }
+
+    /** Spécifique semi : la séance classique des 3 × 3000 m à l'allure du jour J. */
+    private static Recipe runRaceThreeK(RaceFormat f) {
+        int[][] reps = {{2, 3, 2, 3}, {3, 3, 4, 3}, {3, 4, 3, 3}};
+        int[][] distances = {{2000, 2000, 3000, 3000}, {2000, 3000, 3000, 4000}, {3000, 3000, 4000, 5000}};
+        return (l, s) -> new Session("Allure course : " + pick(reps, l, s) + " × " + pick(distances, l, s) / 1000 + " km",
+                "La séance clé du semi : de longs blocs à l'allure du jour J, avec peu de récupération. Bois entre les blocs." + raceNote(f),
+                List.of(meters(pick(reps, l, s), pick(distances, l, s), null, Zone.RACE, "Allure course", by(l, 120, 120, 90))));
+    }
+
+    /** Spécifique marathon : l'allure marathon puis un peu de seuil, pour courir vite fatigué. */
+    private static final Recipe RUN_MARATHON_THRESHOLD = (l, s) -> {
+        int pace = new int[]{12, 15, 20, 20}[s.rung(4)];
+        return new Session("Allure course et seuil", "Enchaîner l'allure du jour J et quelques minutes au seuil : apprendre à relancer avec de la fatigue.",
+                List.of(new Part(2, List.of(new Piece("Allure course", Zone.RACE, pace * 60), new Piece("Allure seuil", Zone.Z4, 300),
+                        new Piece(JOG, Zone.Z1, 180)))));
+    };
+
     /** Affûtage : un rappel plus court que le dernier bloc spécifique, l'intensité est gardée. */
     private static Recipe runRaceReminder(RaceFormat f) {
         return (l, s) -> {
@@ -176,20 +290,46 @@ final class SessionLibrary {
         };
     }
 
-    private static final Recipe RUN_SHARPEN = (l, s) -> simple("Vivacité",
+    private static final Recipe RUN_SHARPEN = (l, s) -> new Session("Vivacité",
             "Garder du tonus sans te fatiguer : efforts courts, récupération complète.",
-            new Rep(by(l, 5, 6, 8), 60, 120), "1 min vite et relâché", Zone.Z5, JOG);
+            List.of(meters(by(l, 5, 6, 8), 300, Target.PACE_5K, Zone.Z5, "300 m vif et relâché", 120)));
 
+    /**
+     * Séances clés possibles, dans l'ordre où elles tournent. Les listes alternent une séance « vitesse / VMA » et une
+     * séance « seuil » : une semaine à deux séances clés en a une de chaque.
+     */
     static List<Recipe> run(Phase phase, RaceFormat f, Level l) {
-        boolean shortRace = f == RaceFormat.RUN_5K || f == RaceFormat.RUN_10K || f == RaceFormat.TRI_S;
+        Group g = group(f);
+        boolean beginner = l == Level.BEGINNER, advanced = l == Level.ADVANCED;
+        boolean five = f == RaceFormat.RUN_5K || f == RaceFormat.TRI_S;
         return switch (phase) {
-            case BASE, RECOVERY -> l == Level.BEGINNER ? List.of(RUN_FARTLEK, RUN_HILLS) : List.of(RUN_FARTLEK, RUN_HILLS, RUN_TEMPO);
-            case BUILD -> shortRace
-                    ? by(l, List.of(RUN_VO2, RUN_THRESHOLD, RUN_THIRTY), List.of(RUN_VO2, RUN_THRESHOLD, RUN_THIRTY, RUN_LONG_HILLS),
-                    List.of(RUN_VO2, RUN_THRESHOLD, RUN_THIRTY, RUN_MIXED))
-                    : by(l, List.of(RUN_THRESHOLD, RUN_THIRTY, RUN_TEMPO), List.of(RUN_THRESHOLD, RUN_VO2, RUN_TEMPO, RUN_LONG_HILLS),
-                    List.of(RUN_THRESHOLD, RUN_VO2, RUN_MIXED, RUN_TEMPO));
-            case SPECIFIC -> List.of(runRacePace(f), shortRace ? RUN_VO2 : RUN_THRESHOLD);
+            case BASE, RECOVERY -> beginner
+                    ? (g == Group.SHORT ? List.of(RUN_FARTLEK, RUN_HILLS, RUN_THIRTY) : List.of(RUN_FARTLEK, RUN_HILLS))
+                    : switch (g) {
+                        case SHORT -> List.of(RUN_THIRTY, RUN_TEMPO, RUN_200, RUN_FARTLEK, RUN_HILLS);
+                        case HALF -> List.of(RUN_HILLS, RUN_TEMPO, RUN_FARTLEK, RUN_THIRTY);
+                        case LONG -> List.of(RUN_HILLS, RUN_TEMPO, RUN_200, RUN_FARTLEK);
+                    };
+            case BUILD -> switch (g) {
+                case SHORT -> by(l, List.of(RUN_400, RUN_THRESHOLD, RUN_VMA_PYRAMID, RUN_LONG_HILLS),
+                        List.of(RUN_400, RUN_THRESHOLD, RUN_VMA_PYRAMID, RUN_THRESHOLD_PYRAMID, RUN_1000, RUN_LONG_HILLS),
+                        List.of(RUN_VMA_PYRAMID, RUN_THRESHOLD, RUN_1000, RUN_THRESHOLD_PYRAMID, RUN_400, RUN_MIXED));
+                case HALF -> by(l, List.of(RUN_400, RUN_THRESHOLD, RUN_LONG_HILLS, RUN_THRESHOLD_PYRAMID),
+                        List.of(RUN_1000, RUN_THRESHOLD, RUN_VO2, RUN_THRESHOLD_PYRAMID, RUN_LONG_HILLS, RUN_CONTINUOUS),
+                        List.of(RUN_1000, RUN_THRESHOLD, RUN_VMA_PYRAMID, RUN_THRESHOLD_PYRAMID, RUN_VO2, RUN_CONTINUOUS));
+                case LONG -> by(l, List.of(RUN_LONG_HILLS, RUN_TEMPO, RUN_400, RUN_THRESHOLD),
+                        List.of(RUN_VO2, RUN_THRESHOLD, RUN_LONG_HILLS, RUN_THRESHOLD_PYRAMID, RUN_1000, RUN_CONTINUOUS),
+                        List.of(RUN_1000, RUN_THRESHOLD, RUN_VO2, RUN_CONTINUOUS, RUN_LONG_HILLS, RUN_THRESHOLD_PYRAMID));
+            };
+            case SPECIFIC -> switch (g) {
+                case SHORT -> beginner ? List.of(runRaceKilometers(f), RUN_THRESHOLD)
+                        : five ? List.of(runRaceKilometers(f), RUN_400, runRacePyramid(f), RUN_THRESHOLD)
+                        : List.of(runRaceKilometers(f), RUN_THRESHOLD, runRacePyramid(f), RUN_400);
+                case HALF -> beginner ? List.of(runRaceThreeK(f), RUN_THRESHOLD)
+                        : List.of(runRaceThreeK(f), RUN_THRESHOLD, runRacePace(f), RUN_THRESHOLD_PYRAMID);
+                case LONG -> beginner ? List.of(runRacePace(f), RUN_THRESHOLD)
+                        : List.of(runRacePace(f), RUN_THRESHOLD, advanced ? RUN_MARATHON_THRESHOLD : RUN_CONTINUOUS, RUN_THRESHOLD_PYRAMID);
+            };
             case TAPER -> List.of(runRaceReminder(f), RUN_SHARPEN);
             case RACE -> List.of(runRaceWeek(f));
         };
@@ -245,6 +385,14 @@ final class SessionLibrary {
         return new Session("Over-under", "Apprendre à relancer et à éliminer la fatigue autour du seuil, comme en course.", parts);
     };
 
+    private static final Recipe BIKE_PYRAMID = (l, s) -> {
+        int top = by(l, 3, 4, 5);
+        List<Part> parts = new ArrayList<>();
+        for (int m = 1; m <= top; m++) parts.add(reps(r(1, m, m), m + " min PMA", Zone.Z5, SPIN));
+        for (int m = top - 1; m >= 1; m--) parts.add(reps(r(1, m, m), m + " min PMA", Zone.Z5, SPIN));
+        return new Session("Pyramide vélo", "Monter puis redescendre les paliers à PMA, avec autant de récupération que d'effort. Même puissance sur chaque palier.", parts);
+    };
+
     private static Rep[] bikeRace(RaceFormat f) {
         return switch (f) {
             case TRI_S -> ladder(r(3, 8, 4), r(3, 10, 4), r(4, 10, 4), r(3, 12, 4));
@@ -285,8 +433,8 @@ final class SessionLibrary {
         return switch (phase) {
             case BASE, RECOVERY -> l == Level.BEGINNER ? List.of(BIKE_FORCE, BIKE_CADENCE) : List.of(BIKE_FORCE, BIKE_SWEET_SPOT, BIKE_CADENCE);
             case BUILD -> by(l, List.of(BIKE_THRESHOLD_SESSION, BIKE_VO2_SESSION),
-                    List.of(BIKE_THRESHOLD_SESSION, BIKE_VO2_SESSION, BIKE_SWEET_SPOT),
-                    List.of(BIKE_THRESHOLD_SESSION, BIKE_VO2_SESSION, BIKE_OVER_UNDER));
+                    List.of(BIKE_THRESHOLD_SESSION, BIKE_VO2_SESSION, BIKE_SWEET_SPOT, BIKE_PYRAMID),
+                    List.of(BIKE_THRESHOLD_SESSION, BIKE_VO2_SESSION, BIKE_OVER_UNDER, BIKE_PYRAMID));
             case SPECIFIC -> List.of(bikeRacePace(f), BIKE_THRESHOLD_SESSION);
             case TAPER -> List.of(bikeReminder(f, false), BIKE_SHARPEN);
             case RACE -> List.of(bikeReminder(f, true));

@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { api, type Status, type Step, type Workout } from '../api'
+import { api, type Status, type Step, type Workout, type WorkoutLog } from '../api'
+import { BodyMap } from '../body'
 import { useApp } from '../context'
 import { addDays, capital, clock, fullDate, km, minutes, monday, parseClock, seconds, shortDate, SPORTS, target } from '../format'
+import { describeSet, ExerciseTips, useExercises } from '../strength'
 import { Field, Form, Icon, Intensity, Segmented, sportClass, useAction } from '../ui'
 
 const ORIGINS = { PLAN: null, USER: 'Ajoutée par toi', COACH: 'Ajoutée par le coach' }
@@ -39,6 +41,9 @@ export function WorkoutPage() {
     navigate(`/plan?semaine=${monday(workout.date)}`)
   })
   const origin = ORIGINS[workout.origin]
+  // Une activité ajoutée et faite porte la distance réelle ; ailleurs, la distance est estimée.
+  const measured = added && workout.status === 'DONE'
+  const pace = measured && workout.sport === 'RUN' && workout.distanceM ? clock(Math.round((workout.durationMin * 60000) / workout.distanceM)) : null
 
   return (
     <article className={`detail ${sportClass(workout.sport)}`}>
@@ -56,7 +61,8 @@ export function WorkoutPage() {
       <dl className="facts">
         <div><dt>Sport</dt><dd>{SPORTS[workout.sport]}</dd></div>
         <div><dt>Durée</dt><dd>{race && '≈ '}{minutes(workout.durationMin)}</dd></div>
-        {workout.distanceM && <div><dt>Distance</dt><dd>{!race && '≈ '}{km(workout.distanceM)}</dd></div>}
+        {workout.distanceM && <div><dt>Distance</dt><dd>{!race && !measured && '≈ '}{workout.sport === 'SWIM' && measured ? `${workout.distanceM} m` : km(workout.distanceM)}</dd></div>}
+        {pace && <div><dt>Allure</dt><dd>{pace} /km</dd></div>}
       </dl>
       <p className="purpose">{workout.purpose}</p>
       <Intensity workout={workout} />
@@ -71,6 +77,8 @@ export function WorkoutPage() {
           ))}
         </ol>
       )}
+
+      {workout.log && <LogView log={workout.log} />}
 
       {error && <p className="error" role="alert">{error}</p>}
       <div className="actions">
@@ -199,6 +207,30 @@ function StepRow({ step }: { step: Step }) {
         )}
       </span>
       <span className="zone">{step.zone === 'RACE' ? 'Course' : step.zone}</span>
+      {step.exercise && <ExerciseTips id={step.exercise} />}
     </li>
+  )
+}
+
+/** Détail saisi pour une activité : muscles travaillés et exercices avec leurs séries. */
+function LogView({ log }: { log: WorkoutLog }) {
+  const { list } = useExercises()
+  const name = (id: string) => list?.find((e) => e.id === id)?.name ?? id
+  return (
+    <section className="panel log-view">
+      <h2>Détail de la séance</h2>
+      {log.muscles.length > 0 && <BodyMap selected={log.muscles} />}
+      {log.exercises.length > 0 && (
+        <ul className="log-lines">
+          {log.exercises.map((x) => (
+            <li key={x.exercise}>
+              <strong>{name(x.exercise)}</strong>
+              <span className="meta">{x.sets.length} série{x.sets.length > 1 ? 's' : ''} : {x.sets.map(describeSet).join(', ')}</span>
+              <ExerciseTips id={x.exercise} />
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }

@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Configuration;
 class CoachConfig {
     @Bean
     @ConditionalOnExpression("!'${ttrainer.ai.api-key:}'.isBlank()")
-    CoachModel coachModel(@Value("${ttrainer.ai.api-key}") String apiKey, @Value("${ttrainer.ai.model:claude-opus-5-5}") String model) {
+    CoachModel coachModel(@Value("${ttrainer.ai.api-key}") String apiKey, @Value("${ttrainer.ai.model:claude-haiku-5-5}") String model) {
         // Pour Gemini : une autre implémentation de CoachModel, choisie ici selon une propriété ttrainer.ai.provider.
         return new ClaudeCoachModel(apiKey, model);
     }

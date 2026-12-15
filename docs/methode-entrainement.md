@@ -54,6 +54,62 @@ Les séances d'une même semaine se répondent : elles ne travaillent pas deux f
 - Pas de séance dure dans les 3 jours avant et les 6 jours après une course A.
 - Le renforcement s'allège à l'approche de la course et disparaît la semaine de course.
 - Une activité fixe intense (match, club) remplace une séance de qualité.
+- 48 h au moins entre deux séances dures. Une séance clé par semaine pour 3 séances, deux à partir de 4.
+
+### 1.6 Les allures cibles
+
+Les séances de piste se donnent **en distance** (400 m, 1000 m, 3000 m) avec une allure précise, calculée depuis la course récente (modèle VDOT). Sans chrono, la durée est estimée et la séance se règle au ressenti.
+
+| Allure | Repère | Usage |
+|---|---|---|
+| Vitesse (« R ») | allure 1500 m | 200 m : économie de course, foulée |
+| VMA | allure 3000 m (~95-100 % VMA) | 30/30, 400 m, pyramide VMA |
+| Allure 5 km | ~92-95 % VMA | 1000 m, spécifique 5 km |
+| Allure 10 km | ~88-90 % VMA | 1000 m et pyramide spécifiques 10 km |
+| Seuil | allure tenue 1 h (~85 % VMA) | seuil fractionné, pyramide au seuil, seuil continu |
+| Allure semi / marathon | allure du jour J (objectif, ou prédiction) | 3 × 3000 m, blocs allure marathon, sortie longue spécifique |
+
+### 1.7 Les séances par objectif
+
+La place de chaque type de séance suit le principe « du général au spécifique » : **VMA et vitesse en début de préparation, seuil au milieu, allure de course à la fin**. Chaque liste alterne une séance « vitesse / VMA » et une séance « seuil » : une semaine à deux séances clés en a toujours une de chaque.
+
+| Objectif | Foncier | Développement | Spécifique |
+|---|---|---|---|
+| 5 km, 10 km, triathlon S/M | 30/30, côtes courtes, 200 m, fartlek pyramide, tempo | 400 m VMA, seuil, pyramide VMA (200→800→200 m), 1000 m allure 5 km, côtes longues, seuil + vitesse | 1000 m allure 5 / 10 km, pyramide allure 10 km, 400 m, seuil |
+| Semi, triathlon L | côtes courtes, fartlek pyramide, 30/30, tempo | seuil, 1000 m, pyramide au seuil (3-5-7-5-3 min), côtes longues, intervalles longs | 3 × 3000 m allure semi, seuil, blocs allure semi, pyramide au seuil |
+| Marathon, triathlon XL | côtes courtes, fartlek pyramide, tempo, 200 m | seuil, pyramide au seuil, seuil continu, intervalles longs, côtes longues | blocs allure marathon (2-3 × 20-25 min), seuil long, sortie longue avec allure marathon |
+
+Un débutant a des listes plus courtes, sans les séances les plus dures (seuil + vitesse, pyramide VMA longue).
+
+### 1.8 La durée de la préparation
+
+| Semaines d'entraînement (hors affûtage) | Répartition |
+|---|---|
+| 3 ou moins | Tout en spécifique : on prépare la course, on ne construit plus. |
+| 4 à 7 | Foncier réduit (supprimé si la forme est bonne), développement ~40 %, spécifique ≥ 2 semaines. |
+| 8 à 13 | Foncier 30-50 % selon la forme, développement ~30 %, spécifique le reste. |
+| 14 et plus | Le surplus va au foncier : le spécifique est plafonné (6 semaines sur 5-10 km, 8 sur semi et marathon). |
+
+Affûtage, semaine de course comprise : 2 semaines du 5 km au semi (et triathlon S/M), 3 pour le marathon. Durées conseillées : 6 semaines pour un 5 km, 8 pour un 10 km, 12 pour un semi, 14 et plus pour un marathon ; en dessous, le plan prévient.
+
+### 1.9 Temps disponible et objectifs réalisables
+
+- **Le nombre de séances est une cible.** Chaque séance a une durée minimale : sortie longue 50 min, fractionné 45 min (assez pour un vrai échauffement), footing 30 min, sortie longue vélo 75 min, vélo de qualité 50 min, vélo facile 45 min, natation 30 min (un quart de moins en semaine allégée, en affûtage et la semaine de course). Si la semaine n'a pas le temps pour toutes, les moins utiles sautent : footing en plus d'abord, la sortie longue en dernier. Elles reviennent à mesure que le volume monte.
+- **Le temps de la semaine couvre tout** : renforcement et natation / vélo d'un coureur compris, qui en prennent au plus un quart. Les activités fixes de course, vélo et natation comptent dans leur sport.
+- **Temps maximum** : refusé s'il ne permet pas de faire toutes les séances voulues à leur durée minimale.
+- **Objectif** : le temps visé est comparé au temps prédit par ton meilleur niveau (course de référence ou résultat des 12 derniers mois ; en triathlon, natation par la CSS, vélo par la FTP ou le niveau, course par le VDOT ralenti). Progrès possible pendant la préparation : 0,4 % par semaine, 10 % au plus, réduit si ton temps maximum est loin du volume conseillé. Facile (plus lent que ton niveau), réalisable, ambitieux, impossible (refusé). Sous 60 % du volume conseillé pour finir le format, l'objectif est impossible.
+
+### 1.10 Le bilan de chaque semaine
+
+À la première ouverture de la semaine, l'app fait le bilan de la semaine passée : séances du plan faites (cochées, ou une activité de la montre du même sport le même jour), minutes faites, forme moyenne notée.
+
+| Semaine passée | Semaine qui commence |
+|---|---|
+| Moins de la moitié des minutes faites, ou forme moyenne de 2/5 ou moins | Allégée de 20 %, sans progression |
+| Moins de 80 % des minutes, ou forme moyenne sous 3/5 | Même volume, sans progression |
+| Sinon | Progression normale (+7 %) |
+
+Le réglage reste enregistré : la suite du plan repart de ce volume, et l'indicateur de faisabilité en tient compte. Pour un abonné, le coach relit ensuite la semaine qui vient (un appel, changements limités aux 7 prochains jours) et écrit un mot dans le chat.
 
 ## 2. Les bases scientifiques
 
@@ -69,6 +125,9 @@ Les séances d'une même semaine se répondent : elles ne travaillent pas deux f
 | Renforcement lourd et pliométrie pour l'économie de course | Rønnestad & Mujika (2014) ; Blagrove et al., revue (2018). |
 | 30/30 et intervalles courts accessibles | V. Billat (2001). |
 | Sweet spot et over-unders | Pratique de coaching vélo, dérivée des zones Coggan. |
+| Séances types (400 m, 1000 m, pyramides, 3 × 10 min seuil, 3 × 3000 m allure semi, 2-3 × 20-25 min allure marathon), 48 h entre séances dures | [marathons.com](https://www.marathons.com/fr/conseils/fractionne-course-a-pied-seances_n82m), [Campus Coach 10 km](https://www.campus.coach/blog/seances-fractionne-pour-10km), [Campus Coach plan](https://www.campus.coach/blog/fonctionnement-plan-dentrainement), [U-Run pyramide](https://u-run.fr/14569-osez-le-fractionne-pyramidal). |
+| VMA tôt, seuil au milieu, allure spécifique à la fin ; marathon : seuil puis allure marathon | Pfitzinger & Douglas, *Advanced Marathoning* ; [Campus Coach semi](https://www.campus.coach/blog/seance-semi-marathon-meilleurs-tips) ; Canova (blocs spécifiques). |
+| Durée des phases selon la durée de préparation | [COROS, périodisation](https://coros.com/stories/coros-coaches/c/periodization-how-coros-uses-phases-to-build-training-plans) ; TrainerRoad. |
 
 ## 3. Où c'est dans le code
 

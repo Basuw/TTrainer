@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { api, type Format, type Priority, type Race } from '../api'
+import { api, type Feasibility, type Format, type Priority, type Race, type Verdict } from '../api'
 import { useApp } from '../context'
 import { capital, clock, daysBetween, FORMATS, fullDate, PRIORITIES, raceLabel } from '../format'
 import { Field, Form, readClock, useAction } from '../ui'
@@ -30,7 +30,7 @@ export function Races() {
           <li key={race.id}>
             {editing === race.id
               ? <RaceForm race={race} today={plan.today} onSaved={done} onCancel={() => setEditing(null)} />
-              : <RaceCard race={race} days={daysBetween(plan.today, race.date)} onEdit={() => { setEditing(race.id); setSaved(false) }} onDeleted={done} />}
+              : <RaceCard race={race} check={plan.feasibility?.[race.id]} days={daysBetween(plan.today, race.date)} onEdit={() => { setEditing(race.id); setSaved(false) }} onDeleted={done} />}
           </li>
         ))}
       </ul>
@@ -47,7 +47,13 @@ export function Races() {
   )
 }
 
-function RaceCard({ race, days, onEdit, onDeleted }: { race: Race; days: number; onEdit: () => void; onDeleted: () => Promise<void> }) {
+function RaceCard({ race, check, days, onEdit, onDeleted }: {
+  race: Race
+  check?: Feasibility
+  days: number
+  onEdit: () => void
+  onDeleted: () => Promise<void>
+}) {
   const { busy, error, run } = useAction()
   const [confirming, setConfirming] = useState(false)
   return (
@@ -58,6 +64,7 @@ function RaceCard({ race, days, onEdit, onDeleted }: { race: Race; days: number;
         <h2>{race.name}</h2>
         <p>{capital(fullDate(race.date))}</p>
         <p className="meta">{raceLabel(race)}{race.targetSec && ` · objectif ${clock(race.targetSec)}`}</p>
+        {check && <FeasibilityNote check={check} />}
         {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
           {confirming ? (
@@ -94,14 +101,36 @@ export function RaceForm({ race, today, onSaved, onCancel, cancelLabel = 'Annule
   const [distance, setDistance] = useState(race?.customDistanceM ? String(race.customDistanceM / 1000) : '')
   const [priority, setPriority] = useState<Priority>(race?.priority ?? 'A')
   const [goal, setGoal] = useState(race?.targetSec ? clock(race.targetSec) : '')
+  const [check, setCheck] = useState<Feasibility | null>(null)
+
+  const body = () => ({
+    name, date, format, priority,
+    customDistanceM: format === 'RUN_OTHER' ? Math.round(Number(distance) * 1000) : null,
+    targetSec: readClock(goal, 'Temps visé', '49:30 ou 3:45:00'),
+  })
+
+  // Faisabilité recalculée pendant la saisie, une fois la date choisie.
+  useEffect(() => {
+    let request: ReturnType<typeof body>
+    try {
+      request = { ...body(), name: name.trim() || 'Course' }
+    } catch {
+      return undefined
+    }
+    if (!date || (format === 'RUN_OTHER' && !(Number(distance) >= 3))) {
+      setCheck(null)
+      return undefined
+    }
+    let live = true
+    const timer = setTimeout(() => {
+      api<Feasibility>('POST', '/races/check', request).then((c) => { if (live) setCheck(c) }, () => { if (live) setCheck(null) })
+    }, 400)
+    return () => { live = false; clearTimeout(timer) }
+  }, [date, format, distance, priority, goal]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
-    const body = {
-      name, date, format, priority,
-      customDistanceM: format === 'RUN_OTHER' ? Math.round(Number(distance) * 1000) : null,
-      targetSec: readClock(goal, 'Temps visé', '49:30 ou 3:45:00'),
-    }
-    await (race ? api('PUT', `/races/${race.id}`, body) : api('POST', '/races', body))
+    if (check?.verdict === 'IMPOSSIBLE') throw new Error(check.message)
+    await (race ? api('PUT', `/races/${race.id}`, body()) : api('POST', '/races', body()))
     await onSaved()
   }
 
@@ -146,7 +175,20 @@ export function RaceForm({ race, today, onSaved, onCancel, cancelLabel = 'Annule
         <Field label="Temps visé (facultatif)" help="Par exemple 49:30 ou 3:45:00.">
           {(id, help) => <input id={id} className="short" autoComplete="off" aria-describedby={help} value={goal} onChange={(e) => setGoal(e.target.value)} />}
         </Field>
+        {check && <FeasibilityNote check={check} />}
       </Form>
     </section>
+  )
+}
+
+const VERDICTS: Record<Verdict, string> = { EASY: 'Facile', REALISTIC: 'Réalisable', AMBITIOUS: 'Ambitieux', IMPOSSIBLE: 'Impossible' }
+
+/** Verdict de faisabilité d'un objectif, avec son explication. */
+function FeasibilityNote({ check }: { check: Feasibility }) {
+  return (
+    <p className={`verdict verdict-${(check.verdict ?? 'unknown').toLowerCase()}`} role="status">
+      <strong>{check.verdict ? VERDICTS[check.verdict] : 'À vérifier'}</strong>
+      <span>{check.message}</span>
+    </p>
   )
 }

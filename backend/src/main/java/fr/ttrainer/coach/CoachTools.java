@@ -62,12 +62,17 @@ class CoachTools implements CoachModel.Tools {
     private final PlanService plans;
     private final long userId;
     private final LocalDate today;
+    private final int horizon;
     final List<Action> actions = new ArrayList<>();
 
-    CoachTools(PlanService plans, long userId, LocalDate today) {
+    CoachTools(PlanService plans, long userId, LocalDate today) { this(plans, userId, today, HORIZON_DAYS); }
+
+    /** @param horizon jours à venir que le coach peut modifier */
+    CoachTools(PlanService plans, long userId, LocalDate today, int horizon) {
         this.plans = plans;
         this.userId = userId;
         this.today = today;
+        this.horizon = horizon;
     }
 
     @Override
@@ -114,8 +119,8 @@ class CoachTools implements CoachModel.Tools {
     }
 
     private LocalDate future(LocalDate date) throws CoachModel.ToolError {
-        if (date.isBefore(today) || date.isAfter(today.plusDays(HORIZON_DAYS))) {
-            throw new CoachModel.ToolError("Choisis une date entre aujourd'hui (" + today + ") et dans " + HORIZON_DAYS + " jours.");
+        if (date.isBefore(today) || date.isAfter(today.plusDays(horizon))) {
+            throw new CoachModel.ToolError("Choisis une date entre aujourd'hui (" + today + ") et dans " + horizon + " jours.");
         }
         return date;
     }

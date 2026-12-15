@@ -86,6 +86,8 @@ export interface Step {
   hrLow: number | null
   hrHigh: number | null
   rpe: string | null
+  /** Exercice de la base (renforcement), pour afficher ses conseils. */
+  exercise?: string | null
 }
 
 export interface Workout {
@@ -105,6 +107,36 @@ export interface Workout {
   feedbackRpe: number | null
   feedbackFeel: number | null
   feedbackNote: string | null
+  log: WorkoutLog | null
+}
+
+export type Muscle =
+  | 'chest' | 'shoulders' | 'biceps' | 'triceps' | 'forearms' | 'abs' | 'obliques' | 'traps'
+  | 'lats' | 'lower_back' | 'glutes' | 'quads' | 'hamstrings' | 'adductors' | 'calves' | 'hip_flexors'
+
+export interface Exercise {
+  id: string
+  name: string
+  muscles: Muscle[]
+  secondary: Muscle[]
+  equipment: string
+  tips: string[]
+  mistake: string
+  /** Vidéo ou GIF de démonstration, servi par le site. */
+  media?: string | null
+}
+
+/** Une série : tout est facultatif (répétitions, charge, durée). */
+export interface SetLog {
+  reps?: number | null
+  weightKg?: number | null
+  seconds?: number | null
+}
+
+/** Détail d'une activité saisie à la main. Extensible : de nouveaux champs viendront s'ajouter ici. */
+export interface WorkoutLog {
+  muscles: Muscle[]
+  exercises: { exercise: string; sets: SetLog[] }[]
 }
 
 export type ZoneName = 'Z1' | 'Z2' | 'Z3' | 'Z4' | 'Z5'
@@ -115,6 +147,9 @@ export interface NewWorkout {
   title: string
   purpose?: string
   steps: { label?: string; minutes: number; zone: ZoneName }[]
+  done?: boolean
+  distanceM?: number | null
+  log?: WorkoutLog | null
 }
 
 export interface RaceResult {
@@ -163,11 +198,60 @@ export interface Plan {
   warnings: string[]
   races: Race[]
   workouts: Workout[]
+  /** Faisabilité de chaque course à venir, par identifiant. */
+  feasibility: Record<string, Feasibility>
+}
+
+export type Verdict = 'EASY' | 'REALISTIC' | 'AMBITIOUS' | 'IMPOSSIBLE'
+
+/** Un objectif est-il à ta portée ? verdict null : pas assez de repères pour juger. */
+export interface Feasibility {
+  verdict: Verdict | null
+  predictedSec: number | null
+  minimumWeekMinutes: number
+  message: string
+}
+
+export interface ProfileCheck {
+  minimumWeekMinutes: number
+  format: Format
 }
 
 export interface Me {
   email: string
   hasProfile: boolean
+  /** Abonnement actif : le coach IA est ouvert. */
+  subscribed: boolean
+  /** Administrateur : passe outre les garde-fous. */
+  admin: boolean
+}
+
+/** Bilan de la semaine passée ; {@code message} : null s'il n'y avait rien à juger. */
+export interface WeekReview {
+  weekStart: string
+  plannedMin: number
+  doneMin: number
+  sessionsPlanned: number
+  sessionsDone: number
+  feel: number | null
+  adjust: 'HOLD' | 'EASE' | null
+  message: string | null
+}
+
+export interface WeekReviewResult {
+  review: WeekReview
+  /** Le bilan vient d'être fait : le plan a pu changer. */
+  created: boolean
+  /** Message du coach qui a relu la semaine, s'il vient de le faire. */
+  coach: CoachMessage | null
+}
+
+export interface CoachStatus {
+  enabled: boolean
+  subscribed: boolean
+  /** Messages encore possibles aujourd'hui ; null : sans limite. */
+  remainingToday: number | null
+  messages: CoachMessage[]
 }
 
 export class ApiError extends Error {

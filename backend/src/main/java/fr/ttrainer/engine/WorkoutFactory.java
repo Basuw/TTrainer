@@ -4,6 +4,7 @@ import fr.ttrainer.engine.SessionLibrary.Part;
 import fr.ttrainer.engine.SessionLibrary.Piece;
 import fr.ttrainer.engine.SessionLibrary.Recipe;
 import fr.ttrainer.engine.SessionLibrary.Session;
+import fr.ttrainer.engine.SessionLibrary.Target;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -157,16 +158,22 @@ final class WorkoutFactory {
                 ? SessionLibrary.bike(stage.phase(), goal.method(), level)
                 : SessionLibrary.run(stage.phase(), goal.method(), level);
         Session session = options.get(Math.floorMod(rotation, options.size())).make(level, stage);
-        int warm = 900, cool = 600, budget = Math.max(900, minutes * 60 - warm - cool);
-        List<Part> parts = fit(session.parts(), budget);
-        // Ce que le corps de séance ne remplit pas revient à l'échauffement, en endurance.
-        int spare = Math.clamp(budget - parts.stream().mapToInt(Part::totalSec).sum(), 0, 1200) / 60 * 60;
+        // Séance courte : échauffement et retour au calme raccourcis, pour garder du temps au corps de séance.
+        int warm = minutes < 50 ? 600 : 900, cool = minutes < 50 ? 300 : 600, budget = Math.max(900, minutes * 60 - warm - cool);
+        // Les efforts en distance reçoivent une durée estimée, pour caler la séance dans le temps prévu.
+        List<Part> estimated = session.parts().stream().map(p -> new Part(p.reps(), p.pieces().stream()
+                .map(x -> x.meters() == null ? x : new Piece(x.label(), x.zone(), x.meters() * pace(x.target(), x.zone(), goal) / 1000, x.meters(), x.target()))
+                .toList())).toList();
+        List<Part> parts = fit(estimated, budget);
+        // Ce que le corps de séance ne remplit pas revient en endurance : 10 min de plus à l'échauffement au plus, le reste au retour au calme.
+        int spare = Math.clamp(budget - parts.stream().mapToInt(Part::totalSec).sum(), 0, 1200) / 60 * 60, extraWarm = Math.min(spare, 600);
         List<Block> blocks = new ArrayList<>();
-        blocks.add(one(timed("Échauffement progressif", sport, Zone.Z2, warm + spare, goal)));
+        blocks.add(one(timed("Échauffement progressif", sport, Zone.Z2, warm + extraWarm, goal)));
         for (Part p : parts) {
-            blocks.add(new Block(p.reps(), p.pieces().stream().map(x -> timed(x.label(), sport, x.zone(), x.sec(), goal)).toList()));
+            blocks.add(new Block(p.reps(), p.pieces().stream().map(x -> x.meters() != null ? meters(x.label(), x.zone(), x.meters(), x.target(), goal)
+                    : timed(x.label(), sport, x.zone(), x.sec(), goal, x.target())).toList()));
         }
-        blocks.add(one(timed("Retour au calme", sport, Zone.Z1, cool, goal)));
+        blocks.add(one(timed("Retour au calme", sport, Zone.Z1, cool + spare - extraWarm, goal)));
         return build(date, sport, WorkoutType.QUALITY, session.title(), session.purpose(), blocks);
     }
 
@@ -180,7 +187,8 @@ final class WorkoutFactory {
         if (total <= budget * 1.25) return fewer;
         double g = (double) budget / total;
         return fewer.stream().map(p -> new Part(p.reps(), p.pieces().stream()
-                .map(x -> x.sec() >= 240 ? new Piece(x.label(), x.zone(), Math.max(180, (int) (x.sec() * g / 60) * 60)) : x).toList())).toList();
+                .map(x -> x.sec() >= 240 && x.meters() == null ? new Piece(x.label(), x.zone(), Math.max(180, (int) (x.sec() * g / 60) * 60), null, x.target()) : x)
+                .toList())).toList();
     }
 
     enum SwimKind { TECHNIQUE, QUALITY, ENDURANCE }
@@ -280,9 +288,13 @@ final class WorkoutFactory {
         return build(date, a.sport(), WorkoutType.FIXED, title, purpose, List.of(one(timed(title, a.sport(), zone, a.minutes() * 60, null))));
     }
 
-    private record Exercise(String name, int sets, String reps) {}
+    /** Exercice prescrit : identifiant dans la base {@link Exercises}, séries et consigne (répétitions, durée, charge). */
+    private record Exercise(String id, int sets, String reps) {}
 
-    private static Exercise x(String name, int sets, String reps) { return new Exercise(name, sets, reps); }
+    private static Exercise x(String id, int sets, String reps) {
+        if (!Exercises.exists(id)) throw new IllegalArgumentException("exercice inconnu : " + id);
+        return new Exercise(id, sets, reps);
+    }
 
     /**
      * Renforcement pour l'endurance, selon le niveau en renforcement : force générale (séances A et B en alternance),
@@ -291,6 +303,7 @@ final class WorkoutFactory {
     PlannedWorkout strength(LocalDate date, Stage stage) {
         Level level = athlete.level(Sport.STRENGTH);
         boolean b = stage.week() % 2 == 1;
+        boolean advanced = level == Level.ADVANCED;
         List<Exercise> exercises;
         String title, purpose;
         int recovery = by(level, 60, 75, 90);
@@ -299,20 +312,21 @@ final class WorkoutFactory {
                 title = "Renforcement général " + (b ? "B" : "A");
                 purpose = "Construire une base de force pour encaisser le volume et prévenir les blessures. Technique avant la charge.";
                 exercises = level == Level.BEGINNER
-                        ? (b ? List.of(x("Montées sur marche", 3, "10 par jambe"), x("Soulevé de terre sur une jambe, sans charge", 3, "8 par jambe"),
-                        x("Chaise contre un mur", 3, "30 secondes"), x("Mollets sur une jambe", 3, "10 par jambe"),
-                        x("Planche en touchant l'épaule opposée", 3, "20 touches"), x("Bird-dog", 3, "10 par côté"))
-                        : List.of(x("Squat au poids du corps", 3, "15 répétitions"), x("Fentes alternées", 3, "10 par jambe"),
-                        x("Pont fessier", 3, "15 répétitions"), x("Mollets, descente lente", 3, "15 répétitions"),
-                        x("Gainage ventral", 3, "30 secondes"), x("Gainage latéral", 3, "20 secondes par côté")))
-                        : (b ? List.of(x("Soulevé de terre roumain", 3, level == Level.ADVANCED ? "8 répétitions, charge lourde" : "10 répétitions"),
-                        x("Montées sur banc chargées", 3, "8 par jambe"), x("Hip thrust", 3, "12 répétitions"),
-                        x("Mollets excentriques sur une marche", 3, "12 par jambe"), x("Pallof press", 3, "10 par côté"),
-                        x("Gainage Copenhague", 3, "20 secondes par côté"))
-                        : List.of(x("Squat gobelet", level == Level.ADVANCED ? 4 : 3, level == Level.ADVANCED ? "8 répétitions, charge lourde" : "12 répétitions"),
-                        x("Fentes arrière chargées", 3, "10 par jambe"), x("Pont fessier sur une jambe", 3, "12 par jambe"),
-                        x("Mollets, descente lente", 3, "15 répétitions"), x("Gainage ventral", 3, "45 secondes"),
-                        x("Gainage latéral", 3, "30 secondes par côté")));
+                        ? (b ? List.of(x("step_up", 3, "10 par jambe"), x("single_leg_rdl", 3, "8 par jambe, sans charge"),
+                        x("wall_sit", 3, "30 secondes"), x("calf_raise", 3, "10 par jambe"),
+                        x("plank_shoulder_tap", 3, "20 touches"), x("bird_dog", 3, "10 par côté"))
+                        : List.of(x("squat_bodyweight", 3, "15 répétitions"), x("lunge", 3, "10 par jambe"),
+                        x("glute_bridge", 3, "15 répétitions"), x("calf_raise", 3, "15 répétitions, descente lente"),
+                        x("push_up", 2, "8 répétitions, genoux au sol si besoin"), x("plank", 3, "30 secondes"),
+                        x("side_plank", 3, "20 secondes par côté")))
+                        : (b ? List.of(x("romanian_deadlift", 3, advanced ? "8 répétitions, charge lourde" : "10 répétitions"),
+                        x("step_up", 3, "8 par jambe, avec haltères"), x("hip_thrust", 3, "12 répétitions"),
+                        x("calf_eccentric", 3, "12 par jambe"), x("dumbbell_row", 3, "10 par bras"), x("pallof_press", 3, "10 par côté"),
+                        x("copenhagen_plank", 3, "20 secondes par côté"))
+                        : List.of(x("goblet_squat", advanced ? 4 : 3, advanced ? "8 répétitions, charge lourde" : "12 répétitions"),
+                        x("reverse_lunge", 3, "10 par jambe, avec haltères"), x("single_leg_bridge", 3, "12 par jambe"),
+                        x("calf_raise", 3, "15 répétitions, descente lente"), x("push_up", 3, "10 à 15 répétitions"),
+                        x("plank", 3, "45 secondes"), x("side_plank", 3, "30 secondes par côté")));
             }
             case BUILD -> {
                 title = level == Level.BEGINNER ? "Renforcement et appuis" : "Force et pliométrie " + (b ? "B" : "A");
@@ -320,37 +334,39 @@ final class WorkoutFactory {
                         ? "Des appuis plus dynamiques pour une foulée économique : gestes rapides, réception souple."
                         : "Gagner en force et en réactivité : charge lourde, peu de répétitions, gestes rapides. Arrête une série si la technique se dégrade.";
                 exercises = switch (level) {
-                    case BEGINNER -> List.of(x("Squats sautés", 3, "8 répétitions"), x("Fentes alternées", 3, "10 par jambe"),
-                            x("Pont fessier sur une jambe", 3, "10 par jambe"), x("Corde à sauter", 3, "45 secondes"),
-                            x("Gainage dynamique", 3, "30 secondes"));
+                    case BEGINNER -> List.of(x("jump_squat", 3, "8 répétitions"), x("lunge", 3, "10 par jambe"),
+                            x("single_leg_bridge", 3, "10 par jambe"), x("jump_rope", 3, "45 secondes"),
+                            x("mountain_climber", 3, "30 secondes"));
                     case INTERMEDIATE -> b
-                            ? List.of(x("Hip thrust lourd", 4, "6 répétitions"), x("Montées sur banc lourdes", 3, "6 par jambe"),
-                            x("Sauts latéraux", 3, "8 par côté"), x("Mollets lourds", 4, "8 répétitions"), x("Pallof press", 3, "10 par côté"))
-                            : List.of(x("Squat chargé", 4, "6 répétitions lourdes"), x("Fentes bulgares", 3, "8 par jambe"),
-                            x("Soulevé de terre jambes tendues", 3, "8 répétitions"), x("Sauts sur caisse", 3, "6 sauts"),
-                            x("Gainage dynamique", 3, "30 secondes"));
+                            ? List.of(x("hip_thrust", 4, "6 répétitions, charge lourde"), x("step_up", 3, "6 par jambe, charge lourde"),
+                            x("lateral_hops", 3, "8 par côté"), x("calf_raise", 4, "8 répétitions, charge lourde"), x("pallof_press", 3, "10 par côté"))
+                            : List.of(x("back_squat", 4, "6 répétitions lourdes"), x("bulgarian_split_squat", 3, "8 par jambe"),
+                            x("romanian_deadlift", 3, "8 répétitions"), x("box_jump", 3, "6 sauts"),
+                            x("mountain_climber", 3, "30 secondes"));
                     case ADVANCED -> b
-                            ? List.of(x("Hip thrust lourd", 4, "5 répétitions"), x("Montées sur banc lourdes", 4, "5 par jambe"),
-                            x("Bondissements", 3, "20 mètres"), x("Mollets lourds", 4, "6 répétitions"), x("Gainage Copenhague", 3, "25 secondes par côté"))
-                            : List.of(x("Squat lourd", 5, "4 répétitions"), x("Soulevé de terre", 4, "5 répétitions"),
-                            x("Fentes bulgares", 3, "6 par jambe"), x("Drop jumps", 3, "5 sauts"), x("Gainage dynamique", 3, "40 secondes"));
+                            ? List.of(x("hip_thrust", 4, "5 répétitions, charge lourde"), x("step_up", 4, "5 par jambe, charge lourde"),
+                            x("bounds", 3, "20 mètres"), x("calf_raise", 4, "6 répétitions, charge lourde"), x("nordic_curl", 3, "5 répétitions"),
+                            x("copenhagen_plank", 3, "25 secondes par côté"))
+                            : List.of(x("back_squat", 5, "4 répétitions lourdes"), x("deadlift", 4, "5 répétitions"),
+                            x("bulgarian_split_squat", 3, "6 par jambe"), x("drop_jump", 3, "5 sauts"), x("mountain_climber", 3, "40 secondes"));
                 };
             }
             default -> {
                 title = "Renforcement d'entretien";
                 purpose = "Garder la force acquise sans fatigue : peu de séries, aucune douleur le lendemain.";
                 exercises = level == Level.BEGINNER
-                        ? List.of(x("Squat au poids du corps", 2, "12 répétitions"), x("Pont fessier", 2, "12 répétitions"),
-                        x("Mollets", 2, "15 répétitions"), x("Gainage ventral", 2, "30 secondes"), x("Gainage latéral", 2, "20 secondes par côté"))
-                        : List.of(x("Squat", 2, "6 répétitions, charge modérée"), x("Pont fessier sur une jambe", 2, "10 par jambe"),
-                        x("Sauts sur place", 2, "10 sauts"), x("Mollets", 2, "12 répétitions"), x("Gainage ventral", 2, "40 secondes"),
-                        x("Gainage latéral", 2, "30 secondes par côté"));
+                        ? List.of(x("squat_bodyweight", 2, "12 répétitions"), x("glute_bridge", 2, "12 répétitions"),
+                        x("calf_raise", 2, "15 répétitions"), x("plank", 2, "30 secondes"), x("side_plank", 2, "20 secondes par côté"))
+                        : List.of(x("goblet_squat", 2, "6 répétitions, charge modérée"), x("single_leg_bridge", 2, "10 par jambe"),
+                        x("pogo_jumps", 2, "10 sauts"), x("calf_raise", 2, "12 répétitions"), x("plank", 2, "40 secondes"),
+                        x("side_plank", 2, "30 secondes par côté"));
             }
         }
         List<Block> blocks = new ArrayList<>();
         blocks.add(one(plain("Échauffement : mobilité et cardio léger", Zone.Z1, 480)));
         for (Exercise e : exercises) {
-            blocks.add(new Block(e.sets(), List.of(plain(e.name() + ", " + e.reps(), Zone.Z3, 45), plain("Récupération", Zone.Z1, recovery))));
+            Step work = new Step(Exercises.get(e.id()).name() + ", " + e.reps(), Zone.Z3, 45, null, false, null, null, null, null, null, Zone.Z3.rpe, e.id());
+            blocks.add(new Block(e.sets(), List.of(work, plain("Récupération", Zone.Z1, recovery))));
         }
         return build(date, Sport.STRENGTH, WorkoutType.STRENGTH, title, purpose, blocks);
     }
@@ -405,13 +421,41 @@ final class WorkoutFactory {
                 known ? Metric.SEC_PER_100M : null, known ? low : null, known ? high : null, null, null, zone.rpe);
     }
 
-    private Step timed(String label, Sport sport, Zone zone, int seconds, Goal goal) {
+    private Step timed(String label, Sport sport, Zone zone, int seconds, Goal goal) { return timed(label, sport, zone, seconds, goal, null); }
+
+    /**
+     * Allure de course en s/km : celle de la cible, celle du jour J, ou le milieu de la zone. Sans course récente,
+     * elle est estimée selon le niveau : elle sert alors seulement à estimer la durée, sans être affichée.
+     */
+    private int pace(Target target, Zone zone, Goal goal) {
+        if (vdot != null && target == null && zone == Zone.RACE) return runRacePace(goal);
+        double v = vdot != null ? vdot : new double[]{33, 42, 52}[athlete.level(Sport.RUN).ordinal()];
+        if (target != null) return Math.round(Paces.predictSec(v, target.raceM) * 1000f / target.raceM);
+        if (zone == Zone.RACE) {
+            if (goal.targetSec() != null && !goal.method().triathlon()) return Math.round(goal.targetSec() * 1000f / goal.distanceM());
+            int m = switch (goal.method()) { case TRI_S -> 5000; case TRI_M -> 10000; case TRI_L -> 21097; case TRI_XL -> 42195; default -> goal.distanceM(); };
+            return Math.round(Paces.predictSec(v, m) * 1000f / m);
+        }
+        double[] f = RUN_FRACTIONS[zone.ordinal()];
+        return Paces.secPerKm(v, (f[0] + f[1]) / 2);
+    }
+
+    /** Effort de course en distance (400 m, 1000 m…) avec une allure précise. */
+    private Step meters(String label, Zone zone, int meters, Target target, Goal goal) {
+        int pace = pace(target, zone, goal), seconds = meters * pace / 1000;
+        boolean known = vdot != null;
+        boolean hr = athlete.maxHr() != null && zone != Zone.RACE && seconds >= 120;
+        return new Step(label, zone, seconds, meters, true, known ? Metric.SEC_PER_KM : null, known ? pace - 3 : null, known ? pace + 3 : null,
+                hr ? Math.round(athlete.maxHr() * HR[zone.ordinal()][0] / 100f) : null, hr ? Math.round(athlete.maxHr() * HR[zone.ordinal()][1] / 100f) : null, zone.rpe);
+    }
+
+    private Step timed(String label, Sport sport, Zone zone, int seconds, Goal goal, Target target) {
         Metric metric = null;
         Integer low = null, high = null, distance = null;
         if (sport == Sport.RUN && vdot != null) {
             metric = Metric.SEC_PER_KM;
-            if (zone == Zone.RACE) {
-                int pace = runRacePace(goal);
+            if (zone == Zone.RACE || target != null) {
+                int pace = pace(target, zone, goal);
                 low = pace - 3;
                 high = pace + 3;
             } else {

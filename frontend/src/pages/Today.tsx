@@ -1,10 +1,13 @@
+import { useState } from 'react'
 import { Link } from 'react-router'
 import { useApp } from '../context'
 import { addDays, capital, DAY_NAMES, daysBetween, longDate, minutes, monday, PHASES, raceLabel } from '../format'
-import { sportClass, WorkoutRow } from '../ui'
+import { Icon, sportClass, WorkoutRow } from '../ui'
+import { AddActivity } from './AddActivity'
 
 export function Today() {
-  const { plan } = useApp()
+  const { plan, review } = useApp()
+  const [adding, setAdding] = useState(false)
   const { today, races, workouts, weeks } = plan
   const todays = workouts.filter((w) => w.date === today)
   const next = races.filter((r) => r.date >= today)
@@ -23,7 +26,9 @@ export function Today() {
       <header className="page-head">
         <p className="eyebrow">{capital(longDate(today))}</p>
         <h1>Aujourd'hui</h1>
+        <button className="page-action" onClick={() => setAdding(true)} aria-haspopup="dialog"><Icon name="plus" /> Activité</button>
       </header>
+      {adding && <AddActivity date={today} onClose={() => setAdding(false)} />}
 
       {goal ? (
         <section className="hero">
@@ -65,6 +70,18 @@ export function Today() {
           <h2>Aucune course à venir</h2>
           <p>Ajoute la date de ta prochaine course pour recevoir ton plan.</p>
           <Link className="button primary" to="/courses">Ajouter une course</Link>
+        </section>
+      )}
+
+      {review?.review.message && (
+        <section className="week-review" aria-labelledby="week-review-title">
+          <h2 id="week-review-title" className="eyebrow">Bilan de la semaine passée</h2>
+          <p>{review.review.message}</p>
+          {review.coach && (
+            <p className="coach-note">
+              <Icon name="coach" /> <span>{review.coach.content}</span> <Link to="/coach">Ouvrir le chat</Link>
+            </p>
+          )}
         </section>
       )}
 

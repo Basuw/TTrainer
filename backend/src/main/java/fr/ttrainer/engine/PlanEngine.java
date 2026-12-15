@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -20,6 +21,7 @@ import java.util.Set;
 public final class PlanEngine {
     private static final double WEEKLY_GROWTH = 1.07;
     private static final double LIGHT_WEEK = .70;
+    private static final double EASED_WEEK = .80;
     private static final double[] TAPER_FACTORS = {.45, .60, .78}; // semaine de course, puis en remontant
     private static final double[] RECOVERY_FACTORS = {.35, .55, .70};
 
@@ -55,6 +57,7 @@ public final class PlanEngine {
     private final Set<String> warnings = new LinkedHashSet<>();
     private final Set<LocalDate> blocked = new HashSet<>();
     private final Set<LocalDate> noHard = new HashSet<>();
+    private final Map<LocalDate, Adjust> adjustments;
 
     /** Séance ajoutée hors du calcul du plan. La zone RACE n'est pas permise : elle dépend d'une course. */
     public static PlannedWorkout custom(Athlete athlete, LocalDate date, Sport sport, String title, String purpose, List<CustomStep> steps) {
@@ -62,7 +65,8 @@ public final class PlanEngine {
         return new WorkoutFactory(athlete).custom(date, sport, title, purpose, steps);
     }
 
-    private PlanEngine(Athlete athlete, List<Goal> goals) {
+    private PlanEngine(Athlete athlete, List<Goal> goals, Map<LocalDate, Adjust> adjustments) {
+        this.adjustments = adjustments;
         this.athlete = athlete;
         this.factory = new WorkoutFactory(athlete);
         this.goals = goals.stream().sorted(Comparator.comparing(Goal::date)).toList();
@@ -70,7 +74,12 @@ public final class PlanEngine {
 
     /** @param anchor début de la préparation ; le plan commence le lundi de cette semaine */
     public static Plan generate(Athlete athlete, List<Goal> goals, LocalDate anchor) {
-        return new PlanEngine(athlete, goals).run(monday(anchor));
+        return generate(athlete, goals, anchor, Map.of());
+    }
+
+    /** @param adjustments réglages décidés par les bilans de semaine, par lundi */
+    public static Plan generate(Athlete athlete, List<Goal> goals, LocalDate anchor, Map<LocalDate, Adjust> adjustments) {
+        return new PlanEngine(athlete, goals, adjustments).run(monday(anchor));
     }
 
     public static LocalDate monday(LocalDate date) { return date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); }
@@ -138,11 +147,8 @@ public final class PlanEngine {
         double load = startLoad;
         double peak = Math.min(athlete.maxWeeklyMinutes(), Math.max(startLoad, format.peakMinutes(level(format))));
         // Forme actuelle : plus le volume de départ est loin du pic visé, plus le foncier dure et plus le travail intense attend.
-        double form = startLoad / Math.max(1, peak);
-        double baseShare = form < .6 ? .5 : form > .85 ? .3 : .4;
-        int base = training <= 3 ? 0 : (int) Math.round(training * baseShare);
-        int build = training <= 3 ? 0 : (int) Math.round(training * .3);
-        int specific = training - base - build;
+        int[] split = split(training, startLoad / Math.max(1, peak), format);
+        int base = split[0], build = split[1], specific = split[2];
         warn(goal, format, total, previous, load);
 
         Phase current = null;
@@ -170,8 +176,9 @@ public final class PlanEngine {
                 length = phase == Phase.BASE ? base : phase == Phase.BUILD ? build : specific;
                 // Une semaine allégée sur quatre, sauf juste avant l'affûtage, qui allège déjà.
                 lighter = step % 4 == 3 && toRace > taper;
-                if (!lighter && step > 0) load = Math.min(peak, load * WEEKLY_GROWTH);
-                weekLoad = lighter ? load * LIGHT_WEEK : load;
+                Adjust adjust = adjustments.get(start.plusWeeks(i));
+                if (!lighter && step > 0 && adjust == null) load = Math.min(peak, load * WEEKLY_GROWTH);
+                weekLoad = lighter ? load * LIGHT_WEEK : adjust == Adjust.EASE ? load * EASED_WEEK : load;
             }
             if (phase != current) {
                 current = phase;
@@ -181,6 +188,26 @@ public final class PlanEngine {
             if (!lighter) turn++;
         }
         return load * .85;
+    }
+
+    /**
+     * Semaines de foncier, développement et spécifique selon la durée de préparation et la forme actuelle
+     * (volume de départ / pic visé). Méthode : docs/methode-entrainement.md, 1.8.
+     */
+    static int[] split(int training, double form, RaceFormat format) {
+        if (training <= 3) return new int[]{0, 0, training};
+        if (training < 8) {
+            int base = form >= .6 ? 0 : 1;
+            int specific = Math.max(2, (training - base) * 2 / 5);
+            return new int[]{base, training - base - specific, specific};
+        }
+        double baseShare = form < .6 ? .5 : form > .85 ? .3 : .4;
+        int base = (int) Math.round(training * baseShare);
+        int build = (int) Math.round(training * .3);
+        // Sur une longue préparation, le spécifique est plafonné : le surplus va au foncier.
+        int cap = SessionLibrary.group(format) == SessionLibrary.Group.SHORT ? 6 : 8;
+        int specific = Math.min(cap, training - base - build);
+        return new int[]{training - build - specific, build, specific};
     }
 
     private void warn(Goal goal, RaceFormat format, int weeks, Goal previous, double load) {
@@ -237,27 +264,46 @@ public final class PlanEngine {
         }
         Fixed fixed = fixedSessions(planned, week, lastDay);
         if (!dates.isEmpty()) {
-            if (goal.method().triathlon()) triathlonWeek(planned, dates, stage, raceThisWeek, load, goal, index, fixed);
-            else {
-                runWeek(planned, dates, stage, raceThisWeek, load, goal, index, fixed);
-                crossWeek(planned, dates, stage, goal, fixed);
+            boolean triathlon = goal.method().triathlon();
+            // Le temps de la semaine couvre tout : le renforcement, puis la natation et le vélo d'un coureur, en prennent au plus un quart.
+            double room = load * .25;
+            int strengthMinutes = factory.strength(week, stage).durationMin(), strengths = 0;
+            while (strengths < strengthWanted(stage, fixed) && room >= strengthMinutes) {
+                strengths++;
+                room -= strengthMinutes;
             }
-            strengthWeek(planned, dates, stage, fixed);
+            int[] cross = new int[2];
+            if (!triathlon) {
+                for (int i = 0; i < 2; i++) {
+                    Sport sport = i == 0 ? Sport.SWIM : Sport.BIKE;
+                    int minutes = crossMinutes(sport, stage);
+                    while (cross[i] < crossWanted(sport, stage, fixed) && room >= minutes) {
+                        cross[i]++;
+                        room -= minutes;
+                    }
+                }
+            }
+            double endurance = load * .75 + room;
+            if (triathlon) triathlonWeek(planned, dates, stage, raceThisWeek, endurance, goal, index, fixed);
+            else {
+                runWeek(planned, dates, stage, raceThisWeek, endurance, goal, index, fixed);
+                crossWeek(planned, dates, stage, goal, cross);
+            }
+            strengthWeek(planned, dates, stage, strengths);
         }
         workouts.addAll(planned);
         weeks.add(new Week(week, phase, lighter, planned.stream().mapToInt(PlannedWorkout::durationMin).sum(), goal.id()));
     }
 
-    private void runWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, boolean noLong,
-                         double load, Goal goal, int index, Fixed fixed) {
+    /** Séances de course voulues dans la semaine, de la plus utile à la moins utile. */
+    private List<Slot> runSlots(Stage stage, boolean noLong, double load, Fixed fixed, int days) {
         Phase phase = stage.phase();
         boolean gentle = stage.gentle();
         Level level = athlete.level(Sport.RUN);
         int cap = switch (level) { case BEGINNER -> 4; case INTERMEDIATE -> 5; case ADVANCED -> 6; };
         Integer runs = athlete.sessions().get(Sport.RUN);
         int total = runs != null ? runs : Math.clamp(Math.round(load / 45), 2, cap);
-        int count = Math.min(dates.size(), Math.max(0, total - fixed.count(Sport.RUN)));
-        if (count == 0) return;
+        int count = Math.min(days, Math.max(0, total - fixed.count(Sport.RUN)));
         // Une séance fixe intense remplace une séance de qualité. Un débutant n'a qu'une séance clé par semaine.
         int qualities = (!gentle && total >= 3 ? 1 : 0)
                 + (!gentle && !noLong && total >= 5 && level != Level.BEGINNER && (phase == Phase.BUILD || phase == Phase.SPECIFIC) ? 1 : 0)
@@ -267,14 +313,29 @@ public final class PlanEngine {
         for (int i = 0; i < qualities; i++) slots.add(Slot.RUN_QUALITY);
         while (slots.size() < count) slots.add(Slot.RUN_EASY);
         while (slots.size() > count) slots.removeLast();
+        return slots;
+    }
+
+    private void runWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, boolean noLong,
+                         double load, Goal goal, int index, Fixed fixed) {
+        Phase phase = stage.phase();
+        Level level = athlete.level(Sport.RUN);
+        List<Slot> slots = runSlots(stage, noLong, load, fixed, dates.size());
         load = Math.max(0, load - fixed.minutes(Sport.RUN));
+        boolean light = light(stage);
+        fit(slots, load, light);
+        if (slots.isEmpty()) return;
+        int qualities = (int) slots.stream().filter(s -> s == Slot.RUN_QUALITY).count();
+        int total = slots.size() + fixed.count(Sport.RUN);
 
         double share = switch (total) { case 1 -> 1; case 2 -> .55; case 3 -> .42; case 4 -> .35; default -> .30; };
         if (goal.method() == RaceFormat.MARATHON && total > 2) share *= 1.25; // la sortie longue y compte davantage
         int longCap = level == Level.BEGINNER ? Math.min(150, goal.method().longRunCap) : goal.method().longRunCap;
-        int longMinutes = bounded(load * share, 30, longCap);
+        int minLong = minimum(Slot.LONG_RUN, light);
+        int others = sumMin(slots, light) - (slots.contains(Slot.LONG_RUN) ? minLong : 0);
+        int longMinutes = bounded(Math.min(load * share, load - others), minLong, longCap);
         boolean longRace = goal.method() == RaceFormat.HALF_MARATHON || goal.method() == RaceFormat.MARATHON;
-        int qualityMinutes = bounded(load * .24, 35, phase == Phase.SPECIFIC && longRace ? 95 : 75);
+        int qualityMinutes = bounded(load * .24, minimum(Slot.RUN_QUALITY, light), phase == Phase.SPECIFIC && longRace ? 95 : 75);
         double rest = load;
         int easyCount = 0;
         for (Slot s : slots) {
@@ -282,8 +343,9 @@ public final class PlanEngine {
             else if (s == Slot.RUN_QUALITY) rest -= qualityMinutes;
             else easyCount++;
         }
-        int easyMinutes = easyCount == 0 ? 30 : bounded(rest / easyCount, 20, phase == Phase.RACE ? 45 : level == Level.ADVANCED ? 80 : 65);
-        int rotation = stage.turn(); // chaque phase commence par sa séance principale, puis elles tournent
+        int easyMinutes = easyCount == 0 ? 30 : bounded(rest / easyCount, minimum(Slot.RUN_EASY, light), phase == Phase.RACE ? 45 : level == Level.ADVANCED ? 80 : 65);
+        // Chaque phase commence par sa séance principale ; avec deux séances clés, la semaine prend une paire (vitesse + seuil).
+        int rotation = stage.turn() * Math.max(1, qualities);
         int easyRank = 0;
         for (Slot wanted : slots) {
             Slot slot = wanted;
@@ -301,12 +363,9 @@ public final class PlanEngine {
         }
     }
 
-    private void triathlonWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, boolean noLong,
-                               double load, Goal goal, int index, Fixed fixed) {
-        RaceFormat format = goal.method();
-        Phase phase = stage.phase();
+    /** Séances de triathlon voulues dans la semaine, de la plus utile à la moins utile. */
+    private List<Slot> triSlots(Stage stage, boolean noLong, double load, Fixed fixed, int days) {
         boolean gentle = stage.gentle();
-        int[] easyRank = new int[Sport.values().length];
         int cap = switch (athlete.triathlonLevel()) { case BEGINNER -> 6; case INTERMEDIATE -> 8; case ADVANCED -> 9; };
         List<Slot> auto = TRI_ORDER.subList(0, Math.clamp(Math.round(load / 55), 3, cap));
         List<Sport> sports = List.of(Sport.SWIM, Sport.BIKE, Sport.RUN);
@@ -321,25 +380,60 @@ public final class PlanEngine {
             Slot extra = s == Sport.SWIM ? Slot.SWIM_ENDURANCE : s == Sport.BIKE ? Slot.BIKE_EASY : Slot.RUN_EASY;
             while (count(slots, s) < limit[s.ordinal()]) slots.add(extra);
         }
-        while (slots.size() > dates.size() * 2) slots.removeLast();
+        while (slots.size() > days * 2) slots.removeLast();
         slots.replaceAll(s -> s.name().endsWith("QUALITY") && fixed.hard(s.sport) > 0 ? s.easier() : s);
         if (noLong) slots.replaceAll(s -> s == Slot.LONG_BIKE || s == Slot.LONG_RUN ? s.easier() : s);
         if (gentle) slots.replaceAll(s -> s == Slot.LONG_BIKE || s == Slot.LONG_RUN ? s : s.easier());
+        // Une séance rendue facile reprend son rang : une course facile passe après la natation et le vélo de qualité.
+        slots.sort(Comparator.comparingInt(TRI_ORDER::indexOf));
+        return slots;
+    }
 
-        double swim = Math.max(0, load * format.swimShare - fixed.minutes(Sport.SWIM));
-        double bike = Math.max(0, load * format.bikeShare - fixed.minutes(Sport.BIKE));
-        double run = Math.max(0, load * (1 - format.swimShare - format.bikeShare) - fixed.minutes(Sport.RUN));
+    private void triathlonWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, boolean noLong,
+                               double load, Goal goal, int index, Fixed fixed) {
+        RaceFormat format = goal.method();
+        Phase phase = stage.phase();
+        boolean gentle = stage.gentle(), light = light(stage);
+        int[] easyRank = new int[Sport.values().length];
+        List<Sport> sports = List.of(Sport.SWIM, Sport.BIKE, Sport.RUN);
+        List<Slot> slots = triSlots(stage, noLong, load, fixed, dates.size());
+        int fixedMinutes = sports.stream().mapToInt(fixed::minutes).sum();
+        fit(slots, load - fixedMinutes, light);
+
+        // Chaque séance a sa durée minimale ; le temps qui reste va aux sports en retard sur leur part du triathlon.
+        double spare = Math.max(0, load - fixedMinutes - sumMin(slots, light));
+        double[] own = new double[Sport.values().length], want = new double[Sport.values().length];
+        double wantSum = 0;
+        for (Sport s : sports) {
+            List<Slot> mine = slots.stream().filter(x -> x.sport == s).toList();
+            own[s.ordinal()] = sumMin(mine, light);
+            double share = s == Sport.SWIM ? format.swimShare : s == Sport.BIKE ? format.bikeShare : 1 - format.swimShare - format.bikeShare;
+            want[s.ordinal()] = mine.isEmpty() ? 0 : Math.max(0, load * share - fixed.minutes(s) - own[s.ordinal()]);
+            wantSum += want[s.ordinal()];
+        }
+        double minSum = sumMin(slots, light);
+        double[] budget = new double[Sport.values().length];
+        for (Sport s : sports) {
+            int i = s.ordinal();
+            budget[i] = own[i] + (wantSum > 0 ? spare * want[i] / wantSum : minSum > 0 ? spare * own[i] / minSum : 0);
+        }
+        double swim = budget[Sport.SWIM.ordinal()], bike = budget[Sport.BIKE.ordinal()], run = budget[Sport.RUN.ordinal()];
         int swims = count(slots, Sport.SWIM), bikes = count(slots, Sport.BIKE), runs = count(slots, Sport.RUN);
         boolean brick = slots.contains(Slot.LONG_BIKE) && !gentle && (phase == Phase.BUILD || phase == Phase.SPECIFIC)
                 && index % 2 == 0 && load >= 180;
         int brickMinutes = brick ? bounded(run * .18, 10, 40) : 0;
         run -= brickMinutes;
-        int swimMinutes = bounded(swim / Math.max(1, swims), 30, 75);
+        int swimMinutes = bounded(swim / Math.max(1, swims), minimum(Slot.SWIM_TECHNIQUE, light), 75);
         int rotation = stage.turn(); // chaque phase commence par sa séance principale, puis elles tournent
-        int longBike = bounded(bike * (bikes == 1 ? .8 : .6), 40, format.longBikeCap);
-        int otherBike = bounded(!slots.contains(Slot.LONG_BIKE) ? bike / Math.max(1, bikes) : (bike - longBike) / Math.max(1, bikes - 1), 30, phase == Phase.RACE ? 60 : 100);
-        int longRun = bounded(run * (runs == 2 ? .58 : .45), 30, format.longRunCap);
-        int otherRun = bounded(!slots.contains(Slot.LONG_RUN) ? run / Math.max(1, runs) : (run - longRun) / Math.max(1, runs - 1), 20, phase == Phase.RACE ? 40 : 55);
+        boolean hasLongBike = slots.contains(Slot.LONG_BIKE), hasLongRun = slots.contains(Slot.LONG_RUN);
+        int otherBikes = sumMin(slots.stream().filter(s -> s.sport == Sport.BIKE && s != Slot.LONG_BIKE).toList(), light);
+        int otherRuns = sumMin(slots.stream().filter(s -> s.sport == Sport.RUN && s != Slot.LONG_RUN).toList(), light);
+        int longBike = bounded(Math.min(bike * (bikes == 1 ? 1 : .6), bike - otherBikes), minimum(Slot.LONG_BIKE, light), format.longBikeCap);
+        int otherBike = bounded(!hasLongBike ? bike / Math.max(1, bikes) : (bike - longBike) / Math.max(1, bikes - 1),
+                minimum(Slot.BIKE_EASY, light), phase == Phase.RACE ? 60 : 100);
+        int longRun = bounded(Math.min(run * (runs == 1 ? 1 : runs == 2 ? .58 : .45), run - otherRuns), minimum(Slot.LONG_RUN, light), format.longRunCap);
+        int otherRun = bounded(!hasLongRun ? run / Math.max(1, runs) : (run - longRun) / Math.max(1, runs - 1),
+                minimum(Slot.RUN_EASY, light), phase == Phase.RACE ? 40 : 55);
 
         for (Slot wanted : slots) {
             Slot slot = wanted;
@@ -353,8 +447,8 @@ public final class PlanEngine {
             planned.add(switch (slot) {
                 case LONG_BIKE -> factory.longSession(day, sport, longBike, stage, raceLong(stage, goal), goal);
                 case LONG_RUN -> factory.longSession(day, sport, longRun, stage, false, goal);
-                case BIKE_QUALITY -> factory.quality(day, sport, Math.max(40, otherBike), stage, rotation, goal);
-                case RUN_QUALITY -> factory.quality(day, sport, Math.max(35, otherRun), stage, rotation, goal);
+                case BIKE_QUALITY -> factory.quality(day, sport, Math.max(minimum(Slot.BIKE_QUALITY, light), otherBike), stage, rotation, goal);
+                case RUN_QUALITY -> factory.quality(day, sport, Math.max(minimum(Slot.RUN_QUALITY, light), otherRun), stage, rotation, goal);
                 case BIKE_EASY -> factory.easy(day, sport, otherBike, stage, easyRank[sport.ordinal()]++, goal);
                 case RUN_EASY -> factory.easy(day, sport, otherRun, stage, easyRank[sport.ordinal()]++, goal);
                 case SWIM_TECHNIQUE -> factory.swim(day, swimMinutes, SwimKind.TECHNIQUE, stage, goal);
@@ -392,17 +486,25 @@ public final class PlanEngine {
         return fixed;
     }
 
+    /** Natation ou vélo voulus par un coureur cette semaine : moins à l'approche de la course, aucun la semaine de course. */
+    private int crossWanted(Sport sport, Stage stage, Fixed fixed) {
+        int n = Math.max(0, athlete.sessions().getOrDefault(sport, 0) - fixed.count(sport));
+        return switch (stage.phase()) { case RACE -> 0; case TAPER, RECOVERY -> Math.min(n, 1); default -> n; };
+    }
+
+    private static int crossMinutes(Sport sport, Stage stage) {
+        return sport == Sport.SWIM ? (stage.gentle() ? 35 : 45) : (stage.gentle() ? 45 : 60);
+    }
+
     /**
-     * Natation et vélo demandés par un coureur : du travail complémentaire facile, en plus de la charge de course,
+     * Natation et vélo demandés par un coureur : du travail complémentaire facile, pris sur le temps de la semaine,
      * qui s'allège à l'approche de la course comme le renforcement.
+     *
+     * @param counts séances de natation puis de vélo que le temps de la semaine permet
      */
-    private void crossWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, Goal goal, Fixed fixed) {
-        Phase phase = stage.phase();
-        boolean gentle = stage.gentle();
-        if (phase == Phase.RACE) return;
+    private void crossWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, Goal goal, int[] counts) {
         for (Sport sport : List.of(Sport.SWIM, Sport.BIKE)) {
-            int n = athlete.sessions().getOrDefault(sport, 0) - fixed.count(sport);
-            if (phase == Phase.TAPER || phase == Phase.RECOVERY) n = Math.min(n, 1);
+            int n = counts[sport == Sport.SWIM ? 0 : 1];
             for (int i = 0; i < n; i++) {
                 // Natation : technique et endurance en alternance ; vélo : endurance.
                 SwimKind kind = i % 2 == 0 ? SwimKind.TECHNIQUE : SwimKind.ENDURANCE;
@@ -411,23 +513,77 @@ public final class PlanEngine {
                 if (day == null) day = pick(planned, dates, slot, 2);
                 if (day == null) break;
                 planned.add(sport == Sport.SWIM
-                        ? factory.swim(day, gentle ? 35 : 45, kind, stage, goal)
-                        : factory.easy(day, Sport.BIKE, gentle ? 45 : 60, stage, i, goal));
+                        ? factory.swim(day, crossMinutes(sport, stage), kind, stage, goal)
+                        : factory.easy(day, Sport.BIKE, crossMinutes(sport, stage), stage, i, goal));
             }
         }
     }
 
     /** Le renforcement s'allège à l'approche de la course et disparaît la semaine de course. */
-    private void strengthWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, Fixed fixed) {
-        Phase phase = stage.phase();
-        int n = athlete.sessions().getOrDefault(Sport.STRENGTH, 0) - fixed.count(Sport.STRENGTH);
-        if (phase == Phase.RACE) n = 0;
-        else if (phase == Phase.TAPER || phase == Phase.RECOVERY) n = Math.min(n, 1);
+    private int strengthWanted(Stage stage, Fixed fixed) {
+        int n = Math.max(0, athlete.sessions().getOrDefault(Sport.STRENGTH, 0) - fixed.count(Sport.STRENGTH));
+        return switch (stage.phase()) { case RACE -> 0; case TAPER, RECOVERY -> Math.min(n, 1); default -> n; };
+    }
+
+    private void strengthWeek(List<PlannedWorkout> planned, List<LocalDate> dates, Stage stage, int n) {
         for (int i = 0; i < n; i++) {
             LocalDate day = pick(planned, dates, Slot.STRENGTH, 3);
             if (day == null) return;
             planned.add(factory.strength(day, stage));
         }
+    }
+
+    /**
+     * Durée en dessous de laquelle une séance perd son sens : une sortie longue de 30 min n'en est pas une, un fractionné
+     * a besoin d'un vrai échauffement. Plus courte en semaine allégée, en affûtage et la semaine de course.
+     */
+    private static int minimum(Slot slot, boolean light) {
+        int minutes = switch (slot) {
+            case LONG_RUN -> 50;
+            case RUN_QUALITY -> 45;
+            case LONG_BIKE -> 75;
+            case BIKE_QUALITY -> 50;
+            case BIKE_EASY -> 45;
+            default -> 30; // course facile, natation
+        };
+        return light ? (int) Math.round(minutes * .75 / 5) * 5 : minutes;
+    }
+
+    private static int sumMin(List<Slot> slots, boolean light) { return slots.stream().mapToInt(s -> minimum(s, light)).sum(); }
+
+    private static boolean light(Stage stage) {
+        return stage.gentle() || stage.phase() == Phase.TAPER || stage.phase() == Phase.RACE;
+    }
+
+    /** Le nombre de séances voulu est une cible : sans le temps pour leur durée minimale, les moins utiles (en fin de liste) sautent. */
+    private static void fit(List<Slot> slots, double minutes, boolean light) {
+        while (!slots.isEmpty() && sumMin(slots, light) > minutes) slots.removeLast();
+    }
+
+    /**
+     * Temps par semaine qu'il faut pour faire toutes les séances voulues à leur durée minimale, activités fixes
+     * de course, vélo et natation comprises. En dessous, le plan retire des séances.
+     */
+    public static int minimumWeek(Athlete athlete, RaceFormat format) {
+        PlanEngine engine = new PlanEngine(athlete, List.of(), Map.of());
+        int n = Sport.values().length;
+        Fixed fixed = new Fixed(new int[n], new int[n], new int[n]);
+        for (FixedActivity a : athlete.fixed()) {
+            int s = a.sport().ordinal();
+            fixed.counts[s]++;
+            fixed.minutes[s] += a.minutes();
+            if (a.intensity() == Intensity.HARD) fixed.hards[s]++;
+        }
+        Stage stage = new Stage(Phase.BUILD, 0, 4, false, 0);
+        double load = athlete.maxWeeklyMinutes();
+        int days = athlete.days().size();
+        List<Slot> slots = format.triathlon() ? engine.triSlots(stage, false, load, fixed, days) : engine.runSlots(stage, false, load, fixed, days);
+        int main = sumMin(slots, false) + fixed.minutes(Sport.SWIM) + fixed.minutes(Sport.BIKE) + fixed.minutes(Sport.RUN);
+        int extras = engine.strengthWanted(stage, fixed) * engine.factory.strength(LocalDate.EPOCH, stage).durationMin();
+        if (!format.triathlon()) {
+            for (Sport s : List.of(Sport.SWIM, Sport.BIKE)) extras += engine.crossWanted(s, stage, fixed) * crossMinutes(s, stage);
+        }
+        return (int) Math.max(main + extras, Math.ceil(extras / .25));
     }
 
     private static int count(List<Slot> slots, Sport sport) { return (int) slots.stream().filter(s -> s.sport == sport).count(); }

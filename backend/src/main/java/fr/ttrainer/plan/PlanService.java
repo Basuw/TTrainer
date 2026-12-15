@@ -1,9 +1,17 @@
 package fr.ttrainer.plan;
 
+import fr.ttrainer.account.Access;
+import fr.ttrainer.activity.ActivityService;
+import fr.ttrainer.engine.Adjust;
+import fr.ttrainer.plan.Dto.ReviewResult;
+import fr.ttrainer.plan.Dto.WeekReviewDto;
 import fr.ttrainer.account.UserRepository;
 import fr.ttrainer.common.ApiException;
 import fr.ttrainer.engine.Athlete;
 import fr.ttrainer.engine.CustomStep;
+import fr.ttrainer.engine.Exercises;
+import fr.ttrainer.engine.Feasibility;
+import fr.ttrainer.progress.ProgressService;
 import fr.ttrainer.engine.Level;
 import fr.ttrainer.engine.Zone;
 import fr.ttrainer.plan.Dto.NewWorkout;
@@ -18,6 +26,7 @@ import fr.ttrainer.engine.PlannedWorkout;
 import fr.ttrainer.engine.RaceFormat;
 import fr.ttrainer.engine.WorkoutType;
 import fr.ttrainer.plan.Dto.PlanDto;
+import fr.ttrainer.plan.Dto.ProfileCheck;
 import fr.ttrainer.plan.Dto.ProfileDto;
 import fr.ttrainer.plan.Dto.RaceDto;
 import fr.ttrainer.plan.Dto.WorkoutDto;
@@ -28,10 +37,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -47,9 +59,18 @@ public class PlanService {
     private final ProfileRepository profiles;
     private final RaceRepository races;
     private final WorkoutRepository workouts;
+    private final ProgressService progress;
     private final Clock clock;
+    private final Access access;
+    private final WeekReviewRepository reviews;
+    private final ActivityService activities;
 
-    PlanService(UserRepository users, ProfileRepository profiles, RaceRepository races, WorkoutRepository workouts, Clock clock) {
+    PlanService(UserRepository users, ProfileRepository profiles, RaceRepository races, WorkoutRepository workouts,
+                ProgressService progress, Clock clock, Access access, WeekReviewRepository reviews, ActivityService activities) {
+        this.reviews = reviews;
+        this.activities = activities;
+        this.access = access;
+        this.progress = progress;
         this.users = users;
         this.profiles = profiles;
         this.races = races;
@@ -84,6 +105,11 @@ public class PlanService {
         if (levels.keySet().stream().anyMatch(s -> s == null || !DISCIPLINES.contains(s)) || levels.values().stream().anyMatch(java.util.Objects::isNull)) {
             throw ApiException.invalid("Choisis un niveau pour chaque sport.");
         }
+        ProfileCheck check = checkProfile(userId, dto);
+        if (check.minimumWeekMinutes() > dto.maxWeeklyMinutes() && !access.admin(userId)) {
+            throw ApiException.invalid("Tes séances demandent au moins " + hours(check.minimumWeekMinutes()) + " par semaine, plus que ton maximum de "
+                    + hours(dto.maxWeeklyMinutes()) + ". Augmente ton temps maximum ou demande moins de séances.");
+        }
         Profile p = profiles.findById(userId).orElseGet(Profile::new);
         // Un nouveau volume déclaré redéfinit le point de départ de la progression.
         if (p.userId == null || p.weeklyMinutes != dto.weeklyMinutes()) p.planStart = today();
@@ -105,6 +131,39 @@ public class PlanService {
         regenerate(userId);
         return ProfileDto.of(p);
     }
+
+    /** Temps minimum par semaine pour les séances voulues, selon la course principale (ou le sport suggéré par les séances). */
+    @Transactional(readOnly = true)
+    public ProfileCheck checkProfile(long userId, ProfileDto dto) {
+        Athlete a = new Athlete(dto.level(), dto.weeklyMinutes(), dto.maxWeeklyMinutes(), dto.days(), dto.longDay(), dto.refDistanceM(), dto.refTimeSec(),
+                dto.ftp(), dto.cssSec(), dto.maxHr(), dto.sessions() == null ? Map.of() : dto.sessions(),
+                dto.fixedActivities() == null ? List.of() : dto.fixedActivities(), dto.levels() == null ? Map.of() : dto.levels());
+        List<Race> upcoming = races.findByUserIdOrderByDate(userId).stream().filter(r -> !r.date.isBefore(today())).toList();
+        RaceFormat format = upcoming.stream().filter(r -> r.priority == fr.ttrainer.engine.Priority.A).findFirst().or(() -> upcoming.stream().findFirst())
+                .map(r -> goal(r).method())
+                .orElse(a.sessions().getOrDefault(Sport.SWIM, 0) > 0 && a.sessions().getOrDefault(Sport.BIKE, 0) > 0 ? RaceFormat.TRI_M : RaceFormat.RUN_10K);
+        return new ProfileCheck(PlanEngine.minimumWeek(a, format), format);
+    }
+
+    /** Ce temps est-il à ta portée ? D'après ton niveau, le temps de préparation et ton temps d'entraînement. */
+    @Transactional(readOnly = true)
+    public Feasibility.Check checkRace(long userId, RaceDto dto) {
+        Profile p = profiles.findById(userId).orElseThrow(() -> ApiException.invalid("Remplis d'abord ton profil."));
+        if (dto.format() == RaceFormat.RUN_OTHER && dto.customDistanceM() == null) throw ApiException.invalid("Indique une distance entre 3 et 50 km.");
+        return Feasibility.of(athlete(p), vdot(userId, p), new Goal(0, dto.name(), dto.date(), dto.format(), dto.customDistanceM(), dto.priority(), dto.targetSec()), today());
+    }
+
+    /** Meilleur niveau en course à pied : la course de référence du profil ou un résultat des 12 derniers mois. */
+    private Double vdot(long userId, Profile p) {
+        Double ref = p.refDistanceM != null && p.refTimeSec != null ? (Double) Paces.vdot(p.refDistanceM, p.refTimeSec) : null;
+        ProgressService.Level level = progress.progress(userId).level();
+        Double recent = level == null ? null : level.vdot();
+        return ref == null ? recent : recent == null ? ref : Math.max(ref, recent);
+    }
+
+    private static Goal goal(Race r) { return new Goal(r.id, r.name, r.date, r.format, r.customDistanceM, r.priority, r.targetSec); }
+
+    private static String hours(int minutes) { return minutes / 60 + " h" + (minutes % 60 == 0 ? "" : String.format(" %02d", minutes % 60)); }
 
     private static final Set<Sport> DISCIPLINES = EnumSet.of(Sport.RUN, Sport.BIKE, Sport.SWIM, Sport.STRENGTH);
 
@@ -157,8 +216,17 @@ public class PlanService {
 
     @Transactional(readOnly = true)
     public PlanDto plan(long userId) {
-        Plan plan = profiles.findById(userId).map(p -> compute(userId, p)).orElseGet(() -> new Plan(List.of(), List.of(), List.of()));
-        return new PlanDto(today(), plan.weeks(), plan.warnings(), races(userId), workouts(userId));
+        Optional<Profile> profile = profiles.findById(userId);
+        Plan plan = profile.map(p -> compute(userId, p)).orElseGet(() -> new Plan(List.of(), List.of(), List.of()));
+        Map<Long, Feasibility.Check> feasibility = new java.util.HashMap<>();
+        profile.ifPresent(p -> {
+            List<Race> upcoming = races.findByUserIdOrderByDate(userId).stream().filter(r -> !r.date.isBefore(today())).toList();
+            if (upcoming.isEmpty()) return;
+            Athlete a = athlete(p);
+            Double vdot = vdot(userId, p);
+            upcoming.forEach(r -> feasibility.put(r.id, Feasibility.of(a, vdot, goal(r), today())));
+        });
+        return new PlanDto(today(), plan.weeks(), plan.warnings(), races(userId), workouts(userId), feasibility);
     }
 
     public WorkoutDto patch(long userId, long id, WorkoutPatch patch) {
@@ -203,6 +271,7 @@ public class PlanService {
         Workout w = workout(userId, id);
         if (w.type == WorkoutType.RACE) throw ApiException.invalid("Une course ne se modifie que dans « Courses ».");
         if (w.status != Workout.Status.PLANNED) throw ApiException.invalid("Seule une séance à faire peut être modifiée.");
+        if (in.isDone()) throw ApiException.invalid("Une séance du plan se coche comme faite ; ajoute une activité faite à part.");
         Workout next = build(userId, in, in.date() == null ? w.date : in.date(), origin);
         w.date = next.date;
         w.sport = next.sport;
@@ -212,6 +281,7 @@ public class PlanService {
         w.durationMin = next.durationMin;
         w.distanceM = next.distanceM;
         w.blocks = next.blocks;
+        w.log = next.log;
         w.origin = origin;
         w.locked = true;
         return WorkoutDto.of(w);
@@ -233,7 +303,11 @@ public class PlanService {
 
     private Workout build(long userId, NewWorkout in, LocalDate date, Workout.Origin origin) {
         Profile profile = profiles.findById(userId).orElseThrow(() -> ApiException.invalid("Remplis d'abord ton profil."));
-        if (date.isBefore(today()) || date.isAfter(today().plusMonths(6))) throw ApiException.invalid("Choisis une date entre aujourd'hui et dans 6 mois.");
+        if (in.isDone()) {
+            if (date.isAfter(today()) || date.isBefore(today().minusYears(1))) throw ApiException.invalid("Une activité faite date d'aujourd'hui ou de l'année passée.");
+        } else if (date.isBefore(today()) || date.isAfter(today().plusMonths(6))) {
+            throw ApiException.invalid("Choisis une date entre aujourd'hui et dans 6 mois.");
+        }
         if (in.sport() == null || in.sport() == Sport.TRIATHLON) throw ApiException.invalid("Choisis le sport de la séance.");
         if (in.title() == null || in.title().isBlank() || in.title().length() > 80) throw ApiException.invalid("Donne un titre à la séance (80 caractères maximum).");
         if (in.purpose() != null && in.purpose().length() > 1000) throw ApiException.invalid("La description est trop longue (1000 caractères maximum).");
@@ -254,7 +328,40 @@ public class PlanService {
         Workout w = Workout.of(userId, PlanEngine.custom(athlete(profile), date, in.sport(), title, purpose, steps));
         w.origin = origin;
         w.locked = true;
+        if (in.distanceM() != null) {
+            if (in.sport() == Sport.STRENGTH) throw ApiException.invalid("Le renforcement n'a pas de distance.");
+            if (in.distanceM() < 1 || in.distanceM() > 1_000_000) throw ApiException.invalid("Indique une distance entre 1 m et 1000 km.");
+            w.distanceM = in.distanceM();
+        }
+        w.log = checkLog(in.log());
+        if (in.isDone()) w.status = Workout.Status.DONE;
         return w;
+    }
+
+    /** Valide le détail d'une activité : muscles connus, exercices de la base, séries réalistes. */
+    private static Dto.WorkoutLog checkLog(Dto.WorkoutLog log) {
+        if (log == null) return null;
+        List<String> muscles = log.muscles() == null ? List.of() : log.muscles();
+        List<Dto.ExerciseLog> exercises = log.exercises() == null ? List.of() : log.exercises();
+        if (muscles.size() > Exercises.MUSCLES.size() || muscles.stream().anyMatch(m -> m == null || !Exercises.MUSCLES.contains(m))
+                || muscles.stream().distinct().count() != muscles.size()) {
+            throw ApiException.invalid("Un des muscles choisis est inconnu.");
+        }
+        if (exercises.size() > 30) throw ApiException.invalid("Une séance compte 30 exercices au maximum.");
+        for (Dto.ExerciseLog e : exercises) {
+            if (e == null || e.exercise() == null || !Exercises.exists(e.exercise())) throw ApiException.invalid("Un des exercices est inconnu.");
+            List<Dto.SetLog> sets = e.sets() == null ? List.of() : e.sets();
+            if (sets.size() > 20) throw ApiException.invalid("Un exercice compte 20 séries au maximum.");
+            for (Dto.SetLog set : sets) {
+                if (set == null) throw ApiException.invalid("Une série est vide.");
+                if (set.reps() != null && (set.reps() < 1 || set.reps() > 1000)) throw ApiException.invalid("Une série compte entre 1 et 1000 répétitions.");
+                if (set.weightKg() != null && (set.weightKg() < 0 || set.weightKg() > 500 || set.weightKg().isNaN())) throw ApiException.invalid("Indique une charge entre 0 et 500 kg.");
+                if (set.seconds() != null && (set.seconds() < 1 || set.seconds() > 3600)) throw ApiException.invalid("Une série dure entre 1 seconde et 1 heure.");
+            }
+        }
+        if (muscles.isEmpty() && exercises.isEmpty()) return null;
+        return new Dto.WorkoutLog(List.copyOf(muscles), exercises.stream()
+                .map(e -> new Dto.ExerciseLog(e.exercise(), e.sets() == null ? List.of() : List.copyOf(e.sets()))).toList());
     }
 
     private Workout workout(long userId, long id) {
@@ -277,6 +384,10 @@ public class PlanService {
             double speed = dto.targetSec() <= 0 ? 99 : (double) distance / dto.targetSec(); // m/s
             if (speed < 1 || speed > (dto.format().triathlon() ? 12 : 7)) throw ApiException.invalid("Le temps visé semble faux pour cette distance. Vérifie-le.");
         }
+        Profile profile = profiles.findById(race.userId).orElseThrow(() -> ApiException.invalid("Remplis d'abord ton profil."));
+        Feasibility.Check check = Feasibility.of(athlete(profile), vdot(race.userId, profile),
+                new Goal(0, dto.name(), dto.date(), dto.format(), custom ? dto.customDistanceM() : null, dto.priority(), dto.targetSec()), today);
+        if (check.verdict() == Feasibility.Verdict.IMPOSSIBLE && !access.admin(race.userId)) throw ApiException.invalid(check.message());
         race.name = dto.name().trim();
         race.date = dto.date();
         race.format = dto.format();
@@ -304,8 +415,78 @@ public class PlanService {
     private Plan compute(long userId, Profile p) {
         LocalDate start = PlanEngine.monday(p.planStart);
         List<Goal> goals = races.findByUserIdOrderByDate(userId).stream().filter(r -> !r.date.isBefore(start))
-                .map(r -> new Goal(r.id, r.name, r.date, r.format, r.customDistanceM, r.priority, r.targetSec)).toList();
-        return PlanEngine.generate(athlete(p), goals, start);
+                .map(PlanService::goal).toList();
+        Map<LocalDate, Adjust> adjustments = reviews.findByUserIdAndAdjustNotNull(userId).stream()
+                .collect(Collectors.toMap(r -> r.weekStart, r -> r.adjust));
+        return PlanEngine.generate(athlete(p), goals, start, adjustments);
+    }
+
+    /**
+     * Bilan de la semaine passée, une fois par semaine (à la première ouverture) : séances du plan faites, minutes, forme notée.
+     * Il règle la semaine qui commence (voir {@link #adjust}) et recalcule le plan. Renvoie le bilan de la semaine, nouveau ou déjà fait ;
+     * vide sans profil.
+     */
+    public Optional<ReviewResult> reviewWeek(long userId) {
+        lock(userId);
+        if (profiles.findById(userId).isEmpty()) return Optional.empty();
+        LocalDate week = PlanEngine.monday(today());
+        Optional<WeekReview> existing = reviews.findByUserIdAndWeekStart(userId, week);
+        if (existing.isPresent()) return Optional.of(new ReviewResult(WeekReviewDto.of(existing.get()), false));
+
+        LocalDate from = week.minusWeeks(1);
+        ZoneId zone = clock.getZone();
+        List<Workout> last = workouts.findByUserIdOrderByDateAscIdAsc(userId).stream()
+                .filter(w -> !w.date.isBefore(from) && w.date.isBefore(week) && w.type != WorkoutType.RACE).toList();
+        List<ActivityService.Summary> watch = activities.list(userId).stream().filter(a -> {
+            LocalDate d = LocalDate.ofInstant(a.startTime(), zone);
+            return !d.isBefore(from) && d.isBefore(week);
+        }).toList();
+        WeekReview r = new WeekReview();
+        r.userId = userId;
+        r.weekStart = week;
+        r.createdAt = clock.instant();
+        for (Workout w : last) {
+            boolean synced = watch.stream().anyMatch(a -> a.sport() == w.sport && LocalDate.ofInstant(a.startTime(), zone).equals(w.date));
+            if (w.origin != Workout.Origin.USER) { // séance du plan ou du coach
+                r.sessionsPlanned++;
+                r.plannedMin += w.durationMin;
+                if (w.status == Workout.Status.DONE || synced) r.sessionsDone++;
+            }
+            if (w.status == Workout.Status.DONE) r.doneMin += w.durationMin;
+        }
+        // Activités de la montre : comptées si aucune séance du même sport n'est cochée ce jour-là (pas de double compte).
+        for (ActivityService.Summary a : watch) {
+            LocalDate d = LocalDate.ofInstant(a.startTime(), zone);
+            if (last.stream().noneMatch(w -> w.status == Workout.Status.DONE && w.sport == a.sport() && w.date.equals(d))) r.doneMin += a.durationSec() / 60;
+        }
+        var feel = last.stream().map(w -> w.feedbackFeel).filter(Objects::nonNull).mapToInt(Integer::intValue).average();
+        r.feel = feel.isPresent() ? feel.getAsDouble() : null;
+        r.adjust = adjust(r.plannedMin, r.doneMin, r.feel);
+        r.message = r.plannedMin == 0 ? null : message(r);
+        reviews.save(r);
+        if (r.adjust != null) regenerate(userId);
+        return Optional.of(new ReviewResult(WeekReviewDto.of(r), true));
+    }
+
+    /**
+     * Réglage de la semaine selon la précédente : moins de la moitié des minutes faites ou forme mauvaise (2/5 ou moins) : allégée ;
+     * moins de 80 % ou forme moyenne sous 3/5 : volume maintenu ; sinon la progression continue. Rien à juger sans séance prévue.
+     */
+    static Adjust adjust(int plannedMin, int doneMin, Double feel) {
+        if (plannedMin == 0) return null;
+        double ratio = (double) doneMin / plannedMin;
+        if (ratio < .5 || feel != null && feel <= 2) return Adjust.EASE;
+        if (ratio < .8 || feel != null && feel < 3) return Adjust.HOLD;
+        return null;
+    }
+
+    private static String message(WeekReview r) {
+        String done = "Semaine passée : " + r.sessionsDone + " séance" + (r.sessionsDone > 1 ? "s" : "") + " sur " + r.sessionsPlanned
+                + ", " + hours(r.doneMin) + " sur " + hours(r.plannedMin)
+                + (r.feel == null ? "" : ", forme moyenne " + String.format(Locale.FRANCE, "%.1f", r.feel) + "/5") + ". ";
+        return done + (r.adjust == null ? "Tout est en ordre : la progression continue."
+                : r.adjust == Adjust.HOLD ? "Cette semaine garde le même volume, sans l'augmenter."
+                : "Cette semaine est allégée : on récupère avant de repartir.");
     }
 
     private static Athlete athlete(Profile p) {

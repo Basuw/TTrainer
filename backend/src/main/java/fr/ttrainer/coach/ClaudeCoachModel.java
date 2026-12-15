@@ -41,10 +41,9 @@ class ClaudeCoachModel implements CoachModel {
                 .systemOfBetaTextBlockParams(List.of(BetaTextBlockParam.builder().text(system)
                         .cacheControl(BetaCacheControlEphemeral.builder().build()).build()))
                 .cacheControl(BetaCacheControlEphemeral.builder().build())
-                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.MEDIUM).build())
-                // Si le modèle refuse pour une raison de sécurité, l'API réessaie avec un autre modèle.
-                .fallbacksDefault()
-                .addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01);
+                .outputConfig(BetaOutputConfig.builder().effort(BetaOutputConfig.Effort.MEDIUM).build());
+        // Si le modèle refuse pour une raison de sécurité, l'API réessaie avec un autre modèle. Haiku n'a pas ce repli.
+        if (!model.contains("haiku")) params.fallbacksDefault().addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01);
         for (Tool t : tools) params.addTool(tool(t));
         for (Turn turn : history) {
             if ("user".equals(turn.role())) params.addUserMessage(turn.text());

@@ -1,5 +1,6 @@
-import type { Discipline, FixedActivity, Level, Profile } from './api'
-import { clock, DAY_NAMES, DAYS, DISCIPLINES, INTENSITIES, LEVELS, SPORTS } from './format'
+import { useEffect, useState } from 'react'
+import { api, type Discipline, type FixedActivity, type Level, type Profile, type ProfileCheck } from './api'
+import { clock, DAY_NAMES, DAYS, DISCIPLINES, INTENSITIES, LEVELS, minutes, SPORTS } from './format'
 import { Counter, Field, Icon, readClock, Segmented } from './ui'
 
 /** Le profil tel qu'il est saisi : du texte dans les champs, converti à l'enregistrement. */
@@ -149,7 +150,7 @@ export function TimeSection({ draft, set }: { draft: Draft; set: SetDraft }) {
           {(id, help) => <input id={id} type="number" inputMode="decimal" min={0.5} max={30} step={0.25} aria-describedby={help}
             value={draft.weekly} onChange={(e) => set({ weekly: e.target.value })} />}
         </Field>
-        <Field label="Heures maximum par semaine" help="Le plan ne dépassera jamais ce temps d'endurance. Tes activités fixes hors plan et le renforcement s'ajoutent.">
+        <Field label="Heures maximum par semaine" help="Tout compris : renforcement et activités fixes de course, vélo et natation. Le plan ne dépassera jamais ce temps.">
           {(id, help) => <input id={id} type="number" inputMode="decimal" min={0.5} max={30} step={0.25} aria-describedby={help}
             value={draft.max} onChange={(e) => set({ max: e.target.value })} />}
         </Field>
@@ -189,11 +190,46 @@ export function SessionsSection({ draft, set }: { draft: Draft; set: SetDraft })
           </Counter>
         ))}
       </div>
+      <TimeNeeded draft={draft} />
       {draft.sports.includes('STRENGTH') && (
         <p className="help">Le renforcement est proposé par le plan. Pour faire ta propre séance, ajoute-la en activité fixe : elle remplace une séance proposée.</p>
       )}
     </>
   )
+}
+
+/**
+ * Le nombre de séances est une cible : on montre le temps qu'il faut pour toutes les faire. Au-dessus du maximum, le profil
+ * est refusé ; au-dessus du volume actuel, les premières semaines ont moins de séances.
+ */
+function TimeNeeded({ draft }: { draft: Draft }) {
+  const [needed, setNeeded] = useState<ProfileCheck | null>(null)
+  let body: Profile | null = null
+  try {
+    body = toProfile(draft)
+  } catch {
+    body = null
+  }
+  const key = body && JSON.stringify(body)
+  useEffect(() => {
+    if (!key) {
+      setNeeded(null)
+      return undefined
+    }
+    let live = true
+    const timer = setTimeout(() => {
+      api<ProfileCheck>('POST', '/profile/check', JSON.parse(key)).then((c) => { if (live) setNeeded(c) }, () => { if (live) setNeeded(null) })
+    }, 400)
+    return () => { live = false; clearTimeout(timer) }
+  }, [key])
+  if (!needed || !body) return null
+  const min = needed.minimumWeekMinutes
+  const [kind, text] = min > body.maxWeeklyMinutes
+    ? ['impossible', `Ces séances demandent au moins ${minutes(min)} par semaine, plus que ton maximum de ${minutes(body.maxWeeklyMinutes)}. Augmente ton temps maximum ou retire des séances.`]
+    : min > body.weeklyMinutes
+      ? ['ambitious', `Ces séances demandent au moins ${minutes(min)} par semaine. Avec ton volume actuel de ${minutes(body.weeklyMinutes)}, les premières semaines en auront moins ; elles reviendront à mesure que ton volume monte.`]
+      : ['realistic', `Ces séances demandent au moins ${minutes(min)} par semaine : ton temps actuel suffit.`]
+  return <p className={`verdict verdict-${kind}`} role="status"><span>{text}</span></p>
 }
 
 export function FixedSection({ draft, set }: { draft: Draft; set: SetDraft }) {

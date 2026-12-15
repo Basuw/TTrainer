@@ -1,7 +1,11 @@
 package fr.ttrainer.plan;
 
+import fr.ttrainer.engine.FixedActivity;
 import fr.ttrainer.engine.Level;
+import fr.ttrainer.engine.Sport;
+import jakarta.persistence.AttributeConverter;
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -9,6 +13,10 @@ import jakarta.persistence.Id;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 @Entity
 public class Profile {
@@ -30,4 +38,35 @@ public class Profile {
     public Integer maxHr;
     /** Début de la préparation en cours : le volume déclaré vaut à cette date. */
     public LocalDate planStart;
+    @Convert(converter = SessionsConverter.class)
+    public Map<Sport, Integer> sessions;
+    @Convert(converter = FixedConverter.class)
+    public List<FixedActivity> fixedActivities;
+    /** Niveau par sport ; un sport absent prend {@link #level}. */
+    @Convert(converter = LevelsConverter.class)
+    public Map<Sport, Level> levels = Map.of();
+
+    static class SessionsConverter implements AttributeConverter<Map<Sport, Integer>, String> {
+        @Override
+        public String convertToDatabaseColumn(Map<Sport, Integer> value) { return JsonMapper.shared().writeValueAsString(value); }
+
+        @Override
+        public Map<Sport, Integer> convertToEntityAttribute(String json) { return JsonMapper.shared().readValue(json, new TypeReference<>() {}); }
+    }
+
+    static class LevelsConverter implements AttributeConverter<Map<Sport, Level>, String> {
+        @Override
+        public String convertToDatabaseColumn(Map<Sport, Level> value) { return JsonMapper.shared().writeValueAsString(value); }
+
+        @Override
+        public Map<Sport, Level> convertToEntityAttribute(String json) { return JsonMapper.shared().readValue(json, new TypeReference<>() {}); }
+    }
+
+    static class FixedConverter implements AttributeConverter<List<FixedActivity>, String> {
+        @Override
+        public String convertToDatabaseColumn(List<FixedActivity> value) { return JsonMapper.shared().writeValueAsString(value); }
+
+        @Override
+        public List<FixedActivity> convertToEntityAttribute(String json) { return JsonMapper.shared().readValue(json, new TypeReference<>() {}); }
+    }
 }

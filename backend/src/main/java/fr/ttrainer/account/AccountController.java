@@ -1,5 +1,8 @@
 package fr.ttrainer.account;
 
+import fr.ttrainer.activity.ActivityService;
+import fr.ttrainer.coach.CoachService;
+import fr.ttrainer.progress.ProgressService;
 import fr.ttrainer.common.ApiException;
 import fr.ttrainer.plan.PlanService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -57,11 +60,17 @@ class AccountController {
     private final SecurityContextRepository contexts;
     private final RateLimiter limiter;
     private final PlanService plans;
+    private final ActivityService activities;
+    private final ProgressService progress;
+    private final CoachService coach;
     private final Clock clock;
     private final String decoyHash;
 
     AccountController(UserRepository users, PasswordEncoder encoder, SecurityContextRepository contexts, RateLimiter limiter,
-                      PlanService plans, Clock clock) {
+                      PlanService plans, ActivityService activities, ProgressService progress, CoachService coach, Clock clock) {
+        this.activities = activities;
+        this.progress = progress;
+        this.coach = coach;
         this.users = users;
         this.encoder = encoder;
         this.contexts = contexts;
@@ -124,6 +133,9 @@ class AccountController {
         data.put("profile", plans.profile(user.id).orElse(null));
         data.put("races", plans.races(user.id));
         data.put("workouts", plans.workouts(user.id));
+        data.put("activities", activities.list(user.id));
+        data.put("results", progress.results(user.id));
+        data.put("coach", coach.status(user.id).messages());
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"ttrainer-donnees.json\"")
                 .body(data);

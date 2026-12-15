@@ -9,6 +9,10 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 500MB
   session:
     timeout: 30d
     jdbc:
@@ -34,3 +38,7 @@ management:
 
 ttrainer:
   timezone: ${APP_TIMEZONE:Europe/Paris}
+  ai:
+    # Sans clé, le coach est désactivé et le reste de l'app fonctionne.
+    api-key: ${ANTHROPIC_API_KEY:}
+    model: ${AI_MODEL:claude-opus-5-5}

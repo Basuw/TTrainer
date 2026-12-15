@@ -2,20 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
 import { api, ApiError, type Me, type Plan } from './api'
 import { AppContext } from './context'
-import { Icon, type IconName } from './ui'
+import { MODULES } from './modules'
+import { Icon } from './ui'
 import { Auth } from './pages/Auth'
-import { PlanPage } from './pages/PlanPage'
-import { Races } from './pages/Races'
-import { Settings, Welcome } from './pages/Settings'
-import { Today } from './pages/Today'
+import { Onboarding } from './pages/Onboarding'
 import { WorkoutPage } from './pages/WorkoutPage'
-
-const TABS: [string, string, IconName][] = [
-  ['/', "Aujourd'hui", 'today'],
-  ['/plan', 'Plan', 'plan'],
-  ['/courses', 'Courses', 'flag'],
-  ['/reglages', 'Réglages', 'settings'],
-]
 
 export function App() {
   const [me, setMe] = useState<Me | null | undefined>(undefined)
@@ -68,18 +59,18 @@ export function App() {
   }
   if (me === undefined) return <Loading />
   if (me === null) return <Auth onDone={setMe} />
-  if (!me.hasProfile) return <Welcome onDone={() => setMe({ ...me, hasProfile: true })} onLogout={() => setMe(null)} />
+  if (!me.hasProfile) return <Onboarding onDone={() => setMe({ ...me, hasProfile: true })} onLogout={() => setMe(null)} />
   if (!plan) return <Loading />
 
   return (
     <AppContext value={{ me, plan, reload: loadPlan, signedOut: () => setMe(null) }}>
       <Routes>
         <Route element={<Layout />}>
-          <Route index element={<Today />} />
-          <Route path="plan" element={<PlanPage />} />
+          {MODULES.map((m) => m.path === '/'
+            ? <Route key={m.path} index element={m.element} />
+            : <Route key={m.path} path={m.path.slice(1)} element={m.element} />)}
           <Route path="seance/:id" element={<WorkoutPage />} />
-          <Route path="courses" element={<Races />} />
-          <Route path="reglages" element={<Settings />} />
+          <Route path="forme" element={<Navigate to="/profil" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
@@ -100,10 +91,10 @@ function Layout() {
   return (
     <div className="shell">
       <nav className="tabs" aria-label="Navigation principale">
-        <span className="brand">TTrainer</span>
-        {TABS.map(([to, label, icon]) => (
-          <NavLink key={to} to={to} end={to === '/'} className={({ isActive }) =>
-            isActive || (to === '/plan' && pathname.startsWith('/seance')) ? 'active' : ''}>
+        <span className="brand">T<span>Trainer</span></span>
+        {MODULES.map(({ path, label, icon }) => (
+          <NavLink key={path} to={path} end={path === '/'} className={({ isActive }) =>
+            isActive || (path === '/plan' && pathname.startsWith('/seance')) ? 'active' : ''}>
             <Icon name={icon} />
             <span>{label}</span>
           </NavLink>

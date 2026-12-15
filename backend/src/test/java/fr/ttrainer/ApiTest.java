@@ -2,8 +2,11 @@ package fr.ttrainer;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import fr.ttrainer.coach.CoachModel;
+import org.springframework.context.annotation.Bean;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -16,6 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.UUID;
+import java.util.Deque;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -49,6 +56,23 @@ class ApiTest {
             var r = call(method, path, body);
             assertEquals(2, r.statusCode() / 100, method + " " + path + " -> " + r.statusCode() + " " + r.body());
             return r.body().isEmpty() ? null : JsonMapper.shared().readTree(r.body());
+        }
+
+        JsonNode upload(String filename, byte[] content) throws Exception {
+            String boundary = "----ttrainer" + UUID.randomUUID();
+            var body = new java.io.ByteArrayOutputStream();
+            body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"files\"; filename=\"" + filename
+                    + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            body.write(content);
+            body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/activities/import"))
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body.toByteArray()));
+            cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN"))
+                    .findFirst().ifPresent(c -> request.header("X-XSRF-TOKEN", c.getValue()));
+            var r = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            return JsonMapper.shared().readTree(r.body());
         }
 
         Browser register() throws Exception {
@@ -141,5 +165,151 @@ class ApiTest {
         b.cookies.getCookieStore().getCookies().stream().filter(c -> c.getName().equals("XSRF-TOKEN")).toList()
                 .forEach(c -> b.cookies.getCookieStore().remove(URI.create("http://localhost:" + port), c));
         assertEquals(403, b.call("PUT", "/api/profile", PROFILE).statusCode());
+    }
+
+    @Test
+    void seancesFixesEtImportDeLaMontre() throws Exception {
+        Browser b = new Browser().register();
+        String profile = PROFILE.replace("\"maxHr\":190}", "\"maxHr\":190,\"sessions\":{\"RUN\":3,\"STRENGTH\":1},"
+                + "\"fixedActivities\":[{\"day\":\"WEDNESDAY\",\"sport\":\"OTHER\",\"label\":\"Foot\",\"minutes\":90,\"intensity\":\"HARD\"}]}");
+        assertEquals(400, b.call("PUT", "/api/profile", profile.replace("\"label\":\"Foot\",", "")).statusCode());
+        JsonNode saved = b.ok("PUT", "/api/profile", profile);
+        assertEquals("Foot", saved.get("fixedActivities").get(0).get("label").asString());
+        b.ok("POST", "/api/races", race("10 km", 70, "RUN_10K"));
+        JsonNode workouts = b.ok("GET", "/api/plan", null).get("workouts");
+        boolean foot = false, strength = false;
+        for (JsonNode w : workouts) {
+            foot |= w.get("sport").asString().equals("OTHER");
+            strength |= w.get("sport").asString().equals("STRENGTH");
+        }
+        assertTrue(foot && strength);
+
+        long start = today.minusDays(3).atStartOfDay(ZoneId.of("Europe/Paris")).toEpochSecond() + 8 * 3600;
+        byte[] run = fr.ttrainer.activity.FitFiles.activity(start, com.garmin.fit.Sport.RUNNING, 1500, s -> 1000 / 240.0, s -> 0);
+        JsonNode result = b.upload("course.fit", run);
+        assertEquals(1, result.get("imported").asInt());
+        assertEquals(1, b.upload("course.fit", run).get("duplicates").asInt());
+
+        JsonNode analysis = b.ok("GET", "/api/activities/analysis", null);
+        assertEquals(1, analysis.get("activityCount").asInt());
+        assertEquals(5000, analysis.get("run").get("distanceM").asInt());
+        assertEquals(1200, analysis.get("run").get("timeSec").asInt(), 2);
+        assertEquals(182, analysis.get("maxHr").get("value").asInt());
+        assertEquals(12, analysis.get("weeks").size());
+        assertEquals(1, b.ok("GET", "/api/me/export", null).get("activities").size());
+
+        b.ok("DELETE", "/api/activities", null);
+        assertEquals(0, b.ok("GET", "/api/activities", null).size());
+    }
+
+    /** Un faux modèle d'IA : chaque test lui donne un script, sans appel à une vraie API. */
+    interface Script {
+        String run(String message, CoachModel.Tools tools) throws Exception;
+    }
+
+    static final Deque<Script> SCRIPT = new ConcurrentLinkedDeque<>();
+
+    @TestConfiguration
+    static class FakeCoach {
+        @Bean
+        CoachModel coachModel() {
+            return (system, history, message, tools, executor) -> {
+                Script s = SCRIPT.poll();
+                try {
+                    return s == null ? "Bonjour !" : s.run(message, executor);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            };
+        }
+    }
+
+    @Test
+    void seancesAjouteesRessentiEtResultats() throws Exception {
+        Browser b = new Browser().register();
+        b.ok("PUT", "/api/profile", PROFILE);
+        b.ok("POST", "/api/races", race("10 km", 70, "RUN_10K"));
+
+        String climbing = "{\"date\":\"%s\",\"sport\":\"OTHER\",\"title\":\"Escalade\",\"steps\":[{\"minutes\":60,\"zone\":\"Z3\"}]}".formatted(today);
+        JsonNode added = b.ok("POST", "/api/workouts", climbing);
+        assertEquals("USER", added.get("origin").asString());
+        assertEquals(60, added.get("durationMin").asInt());
+        assertEquals(400, b.call("POST", "/api/workouts", climbing.replace("Z3", "RACE")).statusCode());
+        assertEquals(400, b.call("POST", "/api/workouts", climbing.replace(today.toString(), today.minusDays(1).toString())).statusCode());
+
+        String path = "/api/workouts/" + added.get("id").asLong();
+        assertEquals(400, b.call("PATCH", path, "{\"feedbackRpe\":7}").statusCode());
+        b.ok("PATCH", path, "{\"status\":\"DONE\"}");
+        assertEquals(400, b.call("PATCH", path, "{\"feedbackRpe\":11}").statusCode());
+        JsonNode feedback = b.ok("PATCH", path, "{\"feedbackRpe\":7,\"feedbackFeel\":4,\"feedbackNote\":\"Bras lourds\"}");
+        assertEquals("Bras lourds", feedback.get("feedbackNote").asString());
+        assertEquals(400, b.call("DELETE", path, null).statusCode()); // faite : on la garde
+
+        JsonNode other = b.ok("POST", "/api/workouts", climbing.replace(today.toString(), today.plusDays(3).toString()));
+        b.ok("DELETE", "/api/workouts/" + other.get("id").asLong(), null);
+        assertTrue(b.ok("GET", "/api/plan", null).get("workouts").valueStream().noneMatch(w -> w.get("id").asLong() == other.get("id").asLong()));
+
+        String result = "{\"date\":\"%s\",\"name\":\"%s\",\"distanceM\":10000,\"timeSec\":%d}";
+        b.ok("POST", "/api/performances", result.formatted(today.minusMonths(14), "10 km de l'an dernier", 2700));
+        b.ok("POST", "/api/performances", result.formatted(today.minusMonths(2), "10 km de rentrée", 2580));
+        assertEquals(400, b.call("POST", "/api/performances", result.formatted(today.minusDays(1), "Trop rapide", 1000)).statusCode());
+        assertEquals(409, b.call("POST", "/api/performances", result.formatted(today.minusMonths(2), "Doublon", 2600)).statusCode());
+
+        JsonNode progress = b.ok("GET", "/api/progress", null);
+        assertEquals(2, progress.get("results").size());
+        JsonNode tenK = progress.get("records").valueStream().filter(r -> r.get("label").asString().equals("10 km")).findFirst().orElseThrow();
+        assertEquals(2580, tenK.get("value").asInt());
+        assertEquals(10000, progress.get("level").get("distanceM").asInt()); // le résultat de l'an dernier a plus de 12 mois
+        assertEquals(2580, progress.get("level").get("timeSec").asInt());
+        for (String id : new String[]{"first", "pb", "finish-10000"}) {
+            assertTrue(progress.get("trophies").valueStream().anyMatch(t -> t.get("id").asString().equals(id) && t.get("earned").asBoolean()), id);
+        }
+        assertFalse(progress.get("trophies").valueStream().anyMatch(t -> t.get("id").asString().equals("finish-42195") && t.get("earned").asBoolean()));
+        assertEquals(1, progress.get("totals").get("feedbacks").asInt());
+    }
+
+    @Test
+    void leCoachModifieLePlanEtLeRecalculLeGarde() throws Exception {
+        Browser b = new Browser().register();
+        b.ok("PUT", "/api/profile", PROFILE);
+        b.ok("POST", "/api/races", race("10 km", 70, "RUN_10K"));
+        JsonNode target = b.ok("GET", "/api/plan", null).get("workouts").valueStream()
+                .filter(w -> w.get("type").asString().equals("EASY") && LocalDate.parse(w.get("date").asString()).isAfter(today.plusDays(2)))
+                .findFirst().orElseThrow();
+        long id = target.get("id").asLong();
+        LocalDate moved = LocalDate.parse(target.get("date").asString()).plusDays(1);
+
+        SCRIPT.add((message, tools) -> {
+            assertTrue(message.startsWith("<contexte>"));
+            assertTrue(message.contains("#" + id + " "), "le contexte donne les identifiants des séances");
+            assertTrue(message.endsWith("Décale mon footing et ajoute du gainage."));
+            tools.call("move_workout", Map.of("id", id, "date", moved.toString()));
+            tools.call("add_workout", Map.of("date", today.plusDays(2).toString(), "sport", "STRENGTH", "title", "Gainage",
+                    "purpose", "Tronc solide.", "steps", List.of(Map.of("label", "Planche", "minutes", 10, "zone", "Z3"))));
+            // Les garde-fous renvoient une erreur au modèle au lieu d'agir.
+            assertThrows(CoachModel.ToolError.class, () -> tools.call("move_workout", Map.of("id", id, "date", today.plusDays(90).toString())));
+            assertThrows(CoachModel.ToolError.class, () -> tools.call("remove_workout", Map.of("id", 999_999_999)));
+            assertThrows(CoachModel.ToolError.class, () -> tools.call("add_workout", Map.of("date", today.toString(), "sport", "RUN",
+                    "title", "Trop dur", "purpose", "", "steps", List.of(Map.of("label", "x", "minutes", 10, "zone", "Z9")))));
+            return "C'est fait : footing décalé et gainage ajouté.";
+        });
+        JsonNode exchange = b.ok("POST", "/api/coach/messages", "{\"text\":\"Décale mon footing et ajoute du gainage.\"}");
+        assertEquals(2, exchange.size());
+        assertEquals(2, exchange.get(1).get("actions").size());
+
+        // Changer le profil recalcule le plan : les changements du coach restent.
+        b.ok("PUT", "/api/profile", PROFILE.replace("\"maxWeeklyMinutes\":480", "\"maxWeeklyMinutes\":500"));
+        JsonNode workouts = b.ok("GET", "/api/plan", null).get("workouts");
+        JsonNode movedWorkout = workouts.valueStream().filter(w -> w.get("id").asLong() == id).findFirst().orElseThrow();
+        assertEquals(moved.toString(), movedWorkout.get("date").asString());
+        assertTrue(movedWorkout.get("locked").asBoolean());
+        assertTrue(workouts.valueStream().anyMatch(w -> w.get("origin").asString().equals("COACH") && w.get("title").asString().equals("Gainage")));
+
+        JsonNode status = b.ok("GET", "/api/coach", null);
+        assertTrue(status.get("enabled").asBoolean());
+        assertEquals(2, status.get("messages").size());
+        assertEquals(400, b.call("POST", "/api/coach/messages", "{\"text\":\"\"}").statusCode());
+        b.ok("DELETE", "/api/coach", null);
+        assertEquals(0, b.ok("GET", "/api/coach", null).get("messages").size());
     }
 }

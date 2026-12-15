@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Limite les essais par fenêtre de 15 minutes. En mémoire : suffisant tant qu'il n'y a qu'un serveur. */
 @Component
-class RateLimiter {
+public class RateLimiter {
     private static final long WINDOW_MS = 15 * 60 * 1000;
 
     private record Window(long startedAt, int count) {}
@@ -20,7 +20,7 @@ class RateLimiter {
 
     RateLimiter(Clock clock) { this.clock = clock; }
 
-    void hit(String key, int max) {
+    public void hit(String key, int max) {
         long now = clock.millis();
         if (windows.size() > 10_000) windows.values().removeIf(w -> now - w.startedAt > WINDOW_MS);
         Window window = windows.compute(key, (k, w) ->

@@ -1,9 +1,15 @@
-import type { Format, Level, Phase, Priority, Race, Sport, Step } from './api'
+import type { Discipline, Format, Intensity, Level, Phase, Priority, Race, Sport, Step } from './api'
 
 export const DAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY']
 export const DAY_NAMES = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche']
 
-export const SPORTS: Record<Sport, string> = { RUN: 'Course à pied', BIKE: 'Vélo', SWIM: 'Natation', TRIATHLON: 'Triathlon' }
+export const SPORTS: Record<Sport, string> = {
+  RUN: 'Course à pied', BIKE: 'Vélo', SWIM: 'Natation', TRIATHLON: 'Triathlon', STRENGTH: 'Renforcement', OTHER: 'Autre sport',
+}
+
+export const DISCIPLINES: Discipline[] = ['RUN', 'BIKE', 'SWIM', 'STRENGTH']
+
+export const INTENSITIES: Record<Intensity, string> = { EASY: 'Facile', MODERATE: 'Modérée', HARD: 'Intense' }
 
 export const LEVELS: Record<Level, string> = { BEGINNER: 'Débutant', INTERMEDIATE: 'Intermédiaire', ADVANCED: 'Confirmé' }
 

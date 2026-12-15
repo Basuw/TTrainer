@@ -25,6 +25,8 @@ services:
       DB_PASSWORD: ${DB_PASSWORD}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Paris}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-claude-opus-5-5}
 
   web:
     build: frontend

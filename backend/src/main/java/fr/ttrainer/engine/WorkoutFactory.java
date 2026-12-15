@@ -1,28 +1,26 @@
 package fr.ttrainer.engine;
 
+import fr.ttrainer.engine.SessionLibrary.Part;
+import fr.ttrainer.engine.SessionLibrary.Piece;
+import fr.ttrainer.engine.SessionLibrary.Recipe;
+import fr.ttrainer.engine.SessionLibrary.Session;
+
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Construit le contenu détaillé des séances à partir d'une durée cible et des repères de l'athlète. */
+/**
+ * Construit le contenu détaillé des séances : la bibliothèque donne le corps de séance selon la phase, le niveau du sport
+ * et l'avancée dans la phase ; la fabrique ajoute échauffement, retour au calme et cibles (allures, watts, FC).
+ */
 final class WorkoutFactory {
-    private record Template(String title, String purpose, Zone zone, int onSec, int offSec, int maxReps) {}
-
-    private static final Template HILLS = new Template("Côtes courtes", "Renforcer la foulée et la puissance sans trop de fatigue.", Zone.Z5, 45, 90, 10);
-    private static final Template FARTLEK = new Template("Fartlek 1 min / 1 min", "Retrouver du rythme en restant relâché.", Zone.Z4, 60, 60, 12);
-    private static final Template TEMPO = new Template("Tempo", "Tenir une allure soutenue mais contrôlée.", Zone.Z3, 600, 120, 4);
-    private static final Template VO2 = new Template("Intervalles longs", "Développer la puissance aérobie.", Zone.Z5, 180, 120, 6);
-    private static final Template SHORT_VO2 = new Template("Intervalles courts", "Travailler la vitesse et l'économie de course.", Zone.Z5, 60, 60, 14);
-    private static final Template THRESHOLD = new Template("Seuil", "Repousser l'allure que tu peux tenir longtemps.", Zone.Z4, 480, 120, 4);
-    private static final Template BIKE_FORCE = new Template("Force à basse cadence", "Gagner en force : gros braquet, 50 à 60 tours/min.", Zone.Z3, 300, 180, 7);
-    private static final Template BIKE_TEMPO = new Template("Tempo vélo", "Tenir une puissance soutenue et régulière.", Zone.Z3, 720, 240, 4);
-    private static final Template BIKE_THRESHOLD = new Template("Seuil vélo", "Élever la puissance que tu tiens dans la durée.", Zone.Z4, 480, 240, 5);
-    private static final Template BIKE_VO2 = new Template("Puissance aérobie vélo", "Développer la puissance maximale aérobie.", Zone.Z5, 180, 180, 7);
-
     private static final double[][] RUN_FRACTIONS = {{.59, .65}, {.65, .74}, {.78, .84}, {.86, .90}, {.96, 1.0}};
     private static final int[][] BIKE_FTP = {{45, 55}, {56, 75}, {76, 90}, {93, 103}, {106, 118}};
     private static final int[][] SWIM_OFFSET = {{12, 20}, {6, 12}, {3, 6}, {0, 2}, {-5, -2}};
     private static final int[][] HR = {{60, 68}, {68, 78}, {78, 86}, {86, 92}, {92, 98}};
+    private static final String[] DRILLS = {"Rattrapé", "Poings fermés", "Battements sur le côté, bras devant",
+            "6-1-6 (6 battements, 1 mouvement, 6 battements)", "Nage à un bras", "Godille avant", "Respiration tous les 3 temps",
+            "Ondulations sous l'eau", "Main qui frôle l'eau au retour du bras"};
 
     private final Athlete athlete;
     private final Double vdot;
@@ -43,41 +41,103 @@ final class WorkoutFactory {
         return predicted != null && goal.targetSec() != null && goal.targetSec() < predicted * .95;
     }
 
-    PlannedWorkout easy(LocalDate date, Sport sport, int minutes, boolean strides, Goal goal) {
-        List<Block> blocks = new ArrayList<>();
-        boolean fast = strides && sport == Sport.RUN && minutes >= 25;
-        String title = sport == Sport.BIKE ? "Vélo souple" : fast ? "Footing et lignes droites" : "Footing facile";
-        if (fast) {
-            blocks.add(one(timed("Footing facile", sport, Zone.Z2, (minutes - 8) * 60, goal)));
-            blocks.add(new Block(6, List.of(timed("Ligne droite, vite mais relâché", sport, Zone.Z5, 20, goal),
-                    timed("Trot", sport, Zone.Z1, 60, goal))));
-        } else {
-            blocks.add(one(timed(title, sport, Zone.Z2, minutes * 60, goal)));
-        }
-        return build(date, sport, WorkoutType.EASY, title, "Construire l'endurance : tu dois pouvoir parler sans être essoufflé.", blocks);
+    private static <T> T by(Level level, T beginner, T intermediate, T advanced) {
+        return switch (level) { case BEGINNER -> beginner; case INTERMEDIATE -> intermediate; case ADVANCED -> advanced; };
     }
 
-    PlannedWorkout longSession(LocalDate date, Sport sport, int minutes, boolean racePace, Goal goal) {
+    /**
+     * Séance facile. Varie selon la phase et le rang dans la semaine : récupération, course-marche pour un débutant,
+     * lignes droites, footing progressif ou vallonné, vélocité à vélo.
+     *
+     * @param nth rang de la séance facile dans la semaine, à partir de 0
+     */
+    PlannedWorkout easy(LocalDate date, Sport sport, int minutes, Stage stage, int nth, Goal goal) {
+        Level level = athlete.level(sport);
+        Phase phase = stage.phase();
+        int sec = minutes * 60;
+        if (sport == Sport.BIKE) {
+            if (phase == Phase.RECOVERY) {
+                return build(date, sport, WorkoutType.EASY, "Vélo de récupération", "Faire tourner les jambes sans forcer : petit braquet, terrain plat.",
+                        List.of(one(timed("Pédalage souple", sport, Zone.Z1, sec, goal))));
+            }
+            if (!stage.gentle() && (stage.week() + nth) % 2 == 1 && minutes >= 45) {
+                return build(date, sport, WorkoutType.EASY, "Endurance et vélocité", "Endurance facile avec quelques passages en cadence haute.",
+                        List.of(one(timed("Endurance", sport, Zone.Z2, sec - 15 * 60 - 600, goal)),
+                                new Block(5, List.of(timed("Cadence 110 tr/min", sport, Zone.Z3, 60, goal), timed("Cadence libre", sport, Zone.Z2, 120, goal))),
+                                one(timed("Retour au calme", sport, Zone.Z1, 600, goal))));
+            }
+            return build(date, sport, WorkoutType.EASY, "Endurance vélo", "Construire l'endurance : tu dois pouvoir parler sans être essoufflé.",
+                    List.of(one(timed("Endurance", sport, Zone.Z2, sec, goal))));
+        }
+        if (phase == Phase.RECOVERY) {
+            return build(date, sport, WorkoutType.EASY, "Footing de récupération",
+                    "Laisser le corps récupérer : très facile, sur terrain plat. Arrête-toi si une douleur apparaît.",
+                    List.of(one(timed("Footing très facile", sport, Zone.Z1, sec, goal))));
+        }
+        if (level == Level.BEGINNER && athlete.weeklyMinutes() < 120 && phase == Phase.BASE && stage.week() < 4) {
+            int run = Math.min(6, 3 + stage.week());
+            int reps = Math.max(3, minutes / (run + 1));
+            return build(date, sport, WorkoutType.EASY, "Course et marche alternées",
+                    "Habituer le corps à courir sans te blesser. Marche franchement pendant les pauses ; les blocs de course s'allongent chaque semaine.",
+                    List.of(new Block(reps, List.of(timed("Course facile", sport, Zone.Z2, run * 60, goal), timed("Marche", sport, Zone.Z1, 60, goal)))));
+        }
+        if (nth == 0 && minutes >= 25) {
+            return build(date, sport, WorkoutType.EASY, "Footing et lignes droites",
+                    "Endurance facile, puis quelques accélérations pour garder une foulée vive.",
+                    List.of(one(timed("Footing facile", sport, Zone.Z2, sec - 480, goal)),
+                            new Block(6, List.of(timed("Ligne droite, vite mais relâché", sport, Zone.Z5, 20, goal), timed("Trot", sport, Zone.Z1, 60, goal)))));
+        }
+        boolean building = phase == Phase.BUILD || phase == Phase.SPECIFIC;
+        if (nth == 1 && building && !stage.gentle() && level != Level.BEGINNER && stage.week() % 2 == 0 && minutes >= 40) {
+            return build(date, sport, WorkoutType.EASY, "Footing progressif", "Partir très facile et finir à allure soutenue, sans te mettre dans le rouge.",
+                    List.of(one(timed("Footing facile", sport, Zone.Z2, sec - 600, goal)), one(timed("Fin progressive", sport, Zone.Z3, 600, goal))));
+        }
+        if (nth == 1 && phase == Phase.BASE && stage.week() % 2 == 1) {
+            return build(date, sport, WorkoutType.EASY, "Footing vallonné", "Renforcer les jambes en douceur : garde un effort facile dans les côtes, quitte à ralentir.",
+                    List.of(one(timed("Footing sur parcours vallonné", sport, Zone.Z2, sec, goal))));
+        }
+        return build(date, sport, WorkoutType.EASY, "Footing facile", "Construire l'endurance : tu dois pouvoir parler sans être essoufflé.",
+                List.of(one(timed("Footing facile", sport, Zone.Z2, sec, goal))));
+    }
+
+    /** Sortie longue : endurance pure, finish progressif en développement, blocs à allure course en spécifique. */
+    PlannedWorkout longSession(LocalDate date, Sport sport, int minutes, Stage stage, boolean racePace, Goal goal) {
+        String name = sport == Sport.BIKE ? "Sortie longue vélo" : "Sortie longue";
+        Phase phase = stage.phase();
         List<Block> blocks = new ArrayList<>();
-        boolean withPace = racePace && minutes >= 75;
-        if (withPace) {
+        if (racePace && minutes >= 75) {
             int on = minutes >= 120 ? 1200 : 900, off = 300;
             int reps = Math.max(1, (int) (minutes * 60 * .45 / (on + off)));
             blocks.add(one(timed("Endurance", sport, Zone.Z2, minutes * 60 - 600 - reps * (on + off), goal)));
-            blocks.add(new Block(reps, List.of(timed("Allure course", sport, Zone.RACE, on, goal),
-                    timed("Facile", sport, Zone.Z2, off, goal))));
+            blocks.add(new Block(reps, List.of(timed("Allure course", sport, Zone.RACE, on, goal), timed("Facile", sport, Zone.Z2, off, goal))));
             blocks.add(one(timed("Retour au calme", sport, Zone.Z1, 600, goal)));
-        } else {
-            blocks.add(one(timed("Endurance", sport, Zone.Z2, minutes * 60, goal)));
+            return build(date, sport, WorkoutType.LONG, name + " avec allure course",
+                    "Apprendre à tenir l'allure de course avec de la fatigue. Teste ton ravitaillement.", blocks);
         }
-        String name = sport == Sport.BIKE ? "Sortie longue vélo" : "Sortie longue";
-        return build(date, sport, WorkoutType.LONG, withPace ? name + " avec allure course" : name,
-                withPace ? "Apprendre à tenir l'allure de course avec de la fatigue. Teste ton ravitaillement."
-                        : "Développer l'endurance de fond. Pars doucement et bois régulièrement.", blocks);
+        if (phase == Phase.RECOVERY) {
+            return build(date, sport, WorkoutType.LONG, name + " tranquille", "Garder l'habitude de la durée, sans aucune intensité.",
+                    List.of(one(timed("Endurance très facile", sport, Zone.Z1, minutes * 60, goal))));
+        }
+        boolean progressive = !stage.gentle() && athlete.level(sport) != Level.BEGINNER && minutes >= 60
+                && (phase == Phase.BUILD && stage.week() % 2 == 1 || phase == Phase.SPECIFIC);
+        if (progressive) {
+            int finish = Math.clamp(minutes / 5 / 5 * 5, 10, 25);
+            return build(date, sport, WorkoutType.LONG, name + " à finish progressif",
+                    "Finir plus vite sur de la fatigue : les dernières minutes à allure soutenue, sans te mettre dans le rouge.",
+                    List.of(one(timed("Endurance", sport, Zone.Z2, (minutes - finish) * 60, goal)), one(timed("Fin progressive", sport, Zone.Z3, finish * 60, goal))));
+        }
+        return build(date, sport, WorkoutType.LONG, name, "Développer l'endurance de fond. Pars doucement et bois régulièrement.",
+                List.of(one(timed("Endurance", sport, Zone.Z2, minutes * 60, goal))));
     }
 
-    PlannedWorkout brick(LocalDate date, int minutes, Goal goal) {
-        return build(date, Sport.RUN, WorkoutType.BRICK, "Course enchaînée après le vélo",
+    PlannedWorkout brick(LocalDate date, int minutes, Stage stage, Goal goal) {
+        boolean race = stage.phase() == Phase.SPECIFIC && minutes >= 15;
+        return race
+                ? build(date, Sport.RUN, WorkoutType.BRICK, "Enchaînement à allure course",
+                "Courir à l'allure du jour J juste après le vélo : trouve ta cadence dans les 5 premières minutes.",
+                List.of(one(timed("Mise en route, cadence haute", Sport.RUN, Zone.Z2, 300, goal)),
+                        one(timed("Allure course", Sport.RUN, Zone.RACE, (minutes - 5) * 60, goal))))
+                : build(date, Sport.RUN, WorkoutType.BRICK, "Course enchaînée après le vélo",
                 "Habituer les jambes à courir juste après le vélo. Pars dans les 10 minutes.",
                 List.of(one(timed("Course souple, cadence haute", Sport.RUN, Zone.Z2, minutes * 60, goal))));
     }
@@ -90,95 +150,219 @@ final class WorkoutFactory {
                                 timed("Trot", Sport.RUN, Zone.Z1, 70, goal)))));
     }
 
-    PlannedWorkout quality(LocalDate date, Sport sport, int minutes, Phase phase, int rotation, Goal goal) {
-        List<Template> options = sport == Sport.BIKE ? bikeTemplates(phase) : runTemplates(phase, goal.method());
-        Template t = options.get(Math.floorMod(rotation, options.size()));
-        int warm = 900, cool = 600, available = Math.max(600, minutes * 60 - warm - cool);
-        int on = t.onSec, off = t.offSec;
-        if (available < 2 * (on + off)) {
-            double scale = available / (2.0 * (on + off));
-            on = Math.max(30, (int) (on * scale / 30) * 30);
-            off = Math.max(30, (int) (off * scale / 30) * 30);
+    /** Séance clé de course ou de vélo, tirée de la bibliothèque. {@code rotation} varie la séance d'une semaine à l'autre. */
+    PlannedWorkout quality(LocalDate date, Sport sport, int minutes, Stage stage, int rotation, Goal goal) {
+        Level level = athlete.level(sport);
+        List<Recipe> options = sport == Sport.BIKE
+                ? SessionLibrary.bike(stage.phase(), goal.method(), level)
+                : SessionLibrary.run(stage.phase(), goal.method(), level);
+        Session session = options.get(Math.floorMod(rotation, options.size())).make(level, stage);
+        int warm = 900, cool = 600, budget = Math.max(900, minutes * 60 - warm - cool);
+        List<Part> parts = fit(session.parts(), budget);
+        // Ce que le corps de séance ne remplit pas revient à l'échauffement, en endurance.
+        int spare = Math.clamp(budget - parts.stream().mapToInt(Part::totalSec).sum(), 0, 1200) / 60 * 60;
+        List<Block> blocks = new ArrayList<>();
+        blocks.add(one(timed("Échauffement progressif", sport, Zone.Z2, warm + spare, goal)));
+        for (Part p : parts) {
+            blocks.add(new Block(p.reps(), p.pieces().stream().map(x -> timed(x.label(), sport, x.zone(), x.sec(), goal)).toList()));
         }
-        int reps = Math.clamp(available / (on + off), 2, t.maxReps);
-        // Ce que les répétitions ne remplissent pas revient à l'échauffement, en endurance.
-        int spare = Math.clamp(available - reps * (on + off), 0, 1200) / 60 * 60;
-        String recovery = sport == Sport.BIKE ? "Pédalage souple" : "Trot de récupération";
-        String effort = t.zone == Zone.RACE ? "Allure course" : t == HILLS ? "Montée dynamique" : "Effort";
-        return build(date, sport, WorkoutType.QUALITY, t.title, t.purpose, List.of(
-                one(timed("Échauffement progressif", sport, Zone.Z2, warm + spare, goal)),
-                new Block(reps, List.of(timed(effort, sport, t.zone, on, goal), timed(recovery, sport, Zone.Z1, off, goal))),
-                one(timed("Retour au calme", sport, Zone.Z1, cool, goal))));
+        blocks.add(one(timed("Retour au calme", sport, Zone.Z1, cool, goal)));
+        return build(date, sport, WorkoutType.QUALITY, session.title(), session.purpose(), blocks);
     }
 
-    private static List<Template> bikeTemplates(Phase phase) {
-        return switch (phase) {
-            case BUILD -> List.of(BIKE_THRESHOLD, BIKE_VO2);
-            case SPECIFIC, TAPER, RACE -> List.of(
-                    new Template("Allure course vélo", "Mémoriser la puissance du jour J.", Zone.RACE, 900, 300, 4), BIKE_THRESHOLD);
-            default -> List.of(BIKE_TEMPO, BIKE_FORCE);
-        };
-    }
-
-    private static List<Template> runTemplates(Phase phase, RaceFormat format) {
-        boolean shortRace = format == RaceFormat.RUN_5K || format == RaceFormat.RUN_10K || format == RaceFormat.TRI_S;
-        return switch (phase) {
-            case BUILD -> shortRace ? List.of(VO2, THRESHOLD, SHORT_VO2) : List.of(THRESHOLD, VO2, TEMPO);
-            case SPECIFIC, TAPER, RACE -> {
-                int on = switch (format) {
-                    case RUN_5K -> 180;
-                    case RUN_10K, TRI_S -> 360;
-                    case HALF_MARATHON, TRI_M -> 600;
-                    default -> 900;
-                };
-                yield List.of(new Template("Allure course", "Mémoriser l'allure du jour J.", Zone.RACE, on, shortRace ? 120 : 180, 6),
-                        shortRace ? VO2 : THRESHOLD);
-            }
-            default -> List.of(FARTLEK, HILLS, TEMPO);
-        };
+    /** Raccourcit une séance trop longue pour le temps prévu : moins de répétitions, puis des efforts plus courts. */
+    static List<Part> fit(List<Part> parts, int budget) {
+        int total = parts.stream().mapToInt(Part::totalSec).sum();
+        if (total <= budget * 1.25) return parts;
+        double f = (double) budget / total;
+        List<Part> fewer = parts.stream().map(p -> p.reps() > 2 ? new Part(Math.max(2, (int) Math.round(p.reps() * f)), p.pieces()) : p).toList();
+        total = fewer.stream().mapToInt(Part::totalSec).sum();
+        if (total <= budget * 1.25) return fewer;
+        double g = (double) budget / total;
+        return fewer.stream().map(p -> new Part(p.reps(), p.pieces().stream()
+                .map(x -> x.sec() >= 240 ? new Piece(x.label(), x.zone(), Math.max(180, (int) (x.sec() * g / 60) * 60)) : x).toList())).toList();
     }
 
     enum SwimKind { TECHNIQUE, QUALITY, ENDURANCE }
 
-    PlannedWorkout swim(LocalDate date, int minutes, SwimKind kind, Phase phase, Goal goal) {
-        int total = Math.max(8, (int) Math.round(minutes * 60.0 / (css() + 14))) * 100; // 14 s : marge pour les repos
+    /** Natation : éducatifs qui tournent chaque semaine, séries adaptées au niveau, seuil (CSS) puis allure course. */
+    PlannedWorkout swim(LocalDate date, int minutes, SwimKind kind, Stage stage, Goal goal) {
+        Level level = athlete.level(Sport.SWIM);
+        Phase phase = stage.phase();
+        int rest = by(level, 25, 15, 10);
+        int total = Math.max(8, (int) Math.round(minutes * 60.0 / (css() + rest))) * 100;
         int warm = total >= 1500 ? 300 : 200, cool = total >= 1500 ? 200 : 100;
         int main = total - warm - cool;
+        int rung = stage.rung(4);
+        if (phase == Phase.RECOVERY && kind == SwimKind.QUALITY) kind = SwimKind.TECHNIQUE;
         List<Block> blocks = new ArrayList<>();
-        blocks.add(one(swimStep("Échauffement varié", Zone.Z1, warm, goal)));
+        blocks.add(one(swimStep("Échauffement : crawl, dos et brasse", Zone.Z1, warm, goal)));
         String title, purpose;
+        WorkoutType type = WorkoutType.TECHNIQUE;
         switch (kind) {
             case QUALITY -> {
+                type = WorkoutType.QUALITY;
+                blocks.add(new Block(4, List.of(swimStep("Éducatif au choix", Zone.Z2, 50, goal), rest(15))));
+                int used = 200;
                 boolean race = phase == Phase.SPECIFIC || phase == Phase.TAPER || phase == Phase.RACE;
-                int length = race ? 200 : 100;
-                blocks.add(new Block(4, List.of(swimStep("Éducatifs au choix", Zone.Z2, 50, goal), rest(15))));
-                blocks.add(new Block(Math.clamp((main - 200) / length, 1, 20), List.of(
-                        swimStep(race ? "Allure course" : "Effort au seuil", race ? Zone.RACE : Zone.Z4, length, goal), rest(20))));
-                title = race ? "Natation allure course" : "Natation au seuil";
-                purpose = race ? "Trouver un rythme régulier pour le jour J." : "Élever ta vitesse soutenable.";
+                if (race) {
+                    int dist = by(level, 100, 200, new int[]{200, 300, 400, 400}[rung]);
+                    if (phase != Phase.SPECIFIC) dist = Math.min(dist, 200);
+                    int reps = Math.clamp((main - used) / dist, 2, 16);
+                    if (phase == Phase.TAPER) reps = Math.max(2, reps * 2 / 3);
+                    if (phase == Phase.RACE) reps = Math.min(reps, 4);
+                    String label = goal.method().triathlon() && phase == Phase.SPECIFIC
+                            ? "Allure course, regarde devant tous les 6 mouvements" : "Allure course";
+                    blocks.add(new Block(reps, List.of(swimStep(label, Zone.RACE, dist, goal), rest(rest + 5))));
+                    if (phase == Phase.TAPER) blocks.add(new Block(6, List.of(swimStep("Sprint", Zone.Z5, 25, goal), rest(30))));
+                    title = phase == Phase.SPECIFIC ? "Natation allure course" : "Rappel d'allure en natation";
+                    purpose = phase == Phase.SPECIFIC ? "Trouver un rythme régulier pour le jour J, et t'orienter sans perdre ta nage."
+                            : "Garder les sensations de l'allure du jour J avec moins de volume.";
+                } else {
+                    boolean speed = stage.week() % 2 == 1 && level != Level.BEGINNER;
+                    if (speed) {
+                        blocks.add(new Block(8, List.of(swimStep("Sprint", Zone.Z5, 25, goal), rest(30))));
+                        used += 200;
+                    }
+                    int dist = by(level, 50, new int[]{100, 100, 150, 200}[rung], new int[]{100, 200, 200, 300}[rung]);
+                    int reps = Math.clamp((main - used) / dist, 3, 20);
+                    blocks.add(new Block(reps, List.of(swimStep("Allure seuil (CSS)", Zone.Z4, dist, goal), rest(by(level, 20, 15, 10)))));
+                    title = speed ? "Vitesse et seuil en natation" : "Natation au seuil";
+                    purpose = speed ? "Des sprints pour la vitesse, puis une série au seuil pour la vitesse que tu tiens longtemps."
+                            : "Élever ta vitesse soutenable : régulier d'une répétition à l'autre.";
+                }
             }
             case ENDURANCE -> {
-                int reps = Math.max(2, main / 400);
-                blocks.add(new Block(reps, List.of(swimStep("Nage continue", Zone.Z2, main / reps / 50 * 50, goal), rest(30))));
-                title = "Endurance en natation";
-                purpose = "Nager longtemps avec une technique stable.";
+                int dist = by(level, new int[]{100, 150, 200, 200}, new int[]{200, 300, 400, 400}, new int[]{400, 500, 800, 1000})[rung];
+                dist = Math.min(dist, Math.max(100, main / 2 / 100 * 100));
+                int reps = Math.max(2, main / dist);
+                boolean pull = stage.week() % 2 == 1;
+                blocks.add(pull
+                        ? new Block(Math.max(1, reps / 2), List.of(swimStep("Nage continue", Zone.Z2, dist, goal), rest(rest),
+                        swimStep("Pull-buoy, nage ample", Zone.Z2, dist, goal), rest(rest)))
+                        : new Block(reps, List.of(swimStep("Nage continue", Zone.Z2, dist, goal), rest(rest))));
+                title = phase == Phase.RECOVERY ? "Natation souple" : pull ? "Endurance avec pull-buoy" : "Endurance en natation";
+                purpose = "Nager longtemps avec une technique stable : régulier, respiration calme.";
             }
             default -> {
-                int drills = Math.clamp(main / 250 * 2, 4, 12);
-                blocks.add(new Block(drills, List.of(swimStep("Éducatif : rattrapé, poings fermés ou battements", Zone.Z2, 50, goal), rest(15))));
-                blocks.add(new Block(Math.max(2, (main - drills * 50) / 100), List.of(swimStep("Nage complète, ample", Zone.Z2, 100, goal), rest(15))));
+                String a = DRILLS[stage.week() * 2 % DRILLS.length], b = DRILLS[(stage.week() * 2 + 1) % DRILLS.length];
+                int length = level == Level.BEGINNER ? 25 : 50;
+                int pairs = Math.clamp(main / 600, 2, 6);
+                blocks.add(new Block(pairs, List.of(swimStep("Éducatif : " + a, Zone.Z2, length, goal), rest(rest),
+                        swimStep("Éducatif : " + b, Zone.Z2, length, goal), rest(rest))));
+                int used = pairs * 2 * length;
+                if (level == Level.ADVANCED) {
+                    blocks.add(new Block(4, List.of(swimStep("Accélération", Zone.Z4, 25, goal), rest(20))));
+                    used += 100;
+                }
+                blocks.add(new Block(Math.max(2, (main - used) / 100), List.of(swimStep("Nage complète, en appliquant les éducatifs", Zone.Z2, 100, goal), rest(rest))));
                 title = "Technique en natation";
-                purpose = "Améliorer la position et les appuis : nager mieux avant de nager plus fort.";
+                purpose = "Nager mieux avant de nager plus fort. Éducatifs du jour : " + a.toLowerCase() + " et " + b.toLowerCase() + ".";
             }
         }
         blocks.add(one(swimStep("Souple", Zone.Z1, cool, goal)));
-        return build(date, Sport.SWIM, kind == SwimKind.QUALITY ? WorkoutType.QUALITY : WorkoutType.TECHNIQUE, title, purpose, blocks);
+        return build(date, Sport.SWIM, type, title, purpose, blocks);
+    }
+
+    PlannedWorkout fixed(LocalDate date, FixedActivity a, boolean calm) {
+        Zone zone = calm ? Zone.Z2 : switch (a.intensity()) { case EASY -> Zone.Z2; case MODERATE -> Zone.Z3; case HARD -> Zone.Z4; };
+        String title = a.label() != null && !a.label().isBlank() ? a.label().trim() : switch (a.sport()) {
+            case RUN -> "Course à pied";
+            case BIKE -> "Vélo";
+            case SWIM -> "Natation";
+            case STRENGTH -> "Musculation";
+            default -> "Autre sport";
+        };
+        String purpose = a.sport() == Sport.OTHER
+                ? "Activité hors plan : les séances dures sont placées loin d'elle."
+                : "Séance fixe que tu as indiquée : elle compte dans ta semaine.";
+        if (calm) purpose += " La course approche : reste à une intensité facile.";
+        return build(date, a.sport(), WorkoutType.FIXED, title, purpose, List.of(one(timed(title, a.sport(), zone, a.minutes() * 60, null))));
+    }
+
+    private record Exercise(String name, int sets, String reps) {}
+
+    private static Exercise x(String name, int sets, String reps) { return new Exercise(name, sets, reps); }
+
+    /**
+     * Renforcement pour l'endurance, selon le niveau en renforcement : force générale (séances A et B en alternance),
+     * puis force et pliométrie, puis simple entretien à l'approche de la course.
+     */
+    PlannedWorkout strength(LocalDate date, Stage stage) {
+        Level level = athlete.level(Sport.STRENGTH);
+        boolean b = stage.week() % 2 == 1;
+        List<Exercise> exercises;
+        String title, purpose;
+        int recovery = by(level, 60, 75, 90);
+        switch (stage.phase()) {
+            case BASE -> {
+                title = "Renforcement général " + (b ? "B" : "A");
+                purpose = "Construire une base de force pour encaisser le volume et prévenir les blessures. Technique avant la charge.";
+                exercises = level == Level.BEGINNER
+                        ? (b ? List.of(x("Montées sur marche", 3, "10 par jambe"), x("Soulevé de terre sur une jambe, sans charge", 3, "8 par jambe"),
+                        x("Chaise contre un mur", 3, "30 secondes"), x("Mollets sur une jambe", 3, "10 par jambe"),
+                        x("Planche en touchant l'épaule opposée", 3, "20 touches"), x("Bird-dog", 3, "10 par côté"))
+                        : List.of(x("Squat au poids du corps", 3, "15 répétitions"), x("Fentes alternées", 3, "10 par jambe"),
+                        x("Pont fessier", 3, "15 répétitions"), x("Mollets, descente lente", 3, "15 répétitions"),
+                        x("Gainage ventral", 3, "30 secondes"), x("Gainage latéral", 3, "20 secondes par côté")))
+                        : (b ? List.of(x("Soulevé de terre roumain", 3, level == Level.ADVANCED ? "8 répétitions, charge lourde" : "10 répétitions"),
+                        x("Montées sur banc chargées", 3, "8 par jambe"), x("Hip thrust", 3, "12 répétitions"),
+                        x("Mollets excentriques sur une marche", 3, "12 par jambe"), x("Pallof press", 3, "10 par côté"),
+                        x("Gainage Copenhague", 3, "20 secondes par côté"))
+                        : List.of(x("Squat gobelet", level == Level.ADVANCED ? 4 : 3, level == Level.ADVANCED ? "8 répétitions, charge lourde" : "12 répétitions"),
+                        x("Fentes arrière chargées", 3, "10 par jambe"), x("Pont fessier sur une jambe", 3, "12 par jambe"),
+                        x("Mollets, descente lente", 3, "15 répétitions"), x("Gainage ventral", 3, "45 secondes"),
+                        x("Gainage latéral", 3, "30 secondes par côté")));
+            }
+            case BUILD -> {
+                title = level == Level.BEGINNER ? "Renforcement et appuis" : "Force et pliométrie " + (b ? "B" : "A");
+                purpose = level == Level.BEGINNER
+                        ? "Des appuis plus dynamiques pour une foulée économique : gestes rapides, réception souple."
+                        : "Gagner en force et en réactivité : charge lourde, peu de répétitions, gestes rapides. Arrête une série si la technique se dégrade.";
+                exercises = switch (level) {
+                    case BEGINNER -> List.of(x("Squats sautés", 3, "8 répétitions"), x("Fentes alternées", 3, "10 par jambe"),
+                            x("Pont fessier sur une jambe", 3, "10 par jambe"), x("Corde à sauter", 3, "45 secondes"),
+                            x("Gainage dynamique", 3, "30 secondes"));
+                    case INTERMEDIATE -> b
+                            ? List.of(x("Hip thrust lourd", 4, "6 répétitions"), x("Montées sur banc lourdes", 3, "6 par jambe"),
+                            x("Sauts latéraux", 3, "8 par côté"), x("Mollets lourds", 4, "8 répétitions"), x("Pallof press", 3, "10 par côté"))
+                            : List.of(x("Squat chargé", 4, "6 répétitions lourdes"), x("Fentes bulgares", 3, "8 par jambe"),
+                            x("Soulevé de terre jambes tendues", 3, "8 répétitions"), x("Sauts sur caisse", 3, "6 sauts"),
+                            x("Gainage dynamique", 3, "30 secondes"));
+                    case ADVANCED -> b
+                            ? List.of(x("Hip thrust lourd", 4, "5 répétitions"), x("Montées sur banc lourdes", 4, "5 par jambe"),
+                            x("Bondissements", 3, "20 mètres"), x("Mollets lourds", 4, "6 répétitions"), x("Gainage Copenhague", 3, "25 secondes par côté"))
+                            : List.of(x("Squat lourd", 5, "4 répétitions"), x("Soulevé de terre", 4, "5 répétitions"),
+                            x("Fentes bulgares", 3, "6 par jambe"), x("Drop jumps", 3, "5 sauts"), x("Gainage dynamique", 3, "40 secondes"));
+                };
+            }
+            default -> {
+                title = "Renforcement d'entretien";
+                purpose = "Garder la force acquise sans fatigue : peu de séries, aucune douleur le lendemain.";
+                exercises = level == Level.BEGINNER
+                        ? List.of(x("Squat au poids du corps", 2, "12 répétitions"), x("Pont fessier", 2, "12 répétitions"),
+                        x("Mollets", 2, "15 répétitions"), x("Gainage ventral", 2, "30 secondes"), x("Gainage latéral", 2, "20 secondes par côté"))
+                        : List.of(x("Squat", 2, "6 répétitions, charge modérée"), x("Pont fessier sur une jambe", 2, "10 par jambe"),
+                        x("Sauts sur place", 2, "10 sauts"), x("Mollets", 2, "12 répétitions"), x("Gainage ventral", 2, "40 secondes"),
+                        x("Gainage latéral", 2, "30 secondes par côté"));
+            }
+        }
+        List<Block> blocks = new ArrayList<>();
+        blocks.add(one(plain("Échauffement : mobilité et cardio léger", Zone.Z1, 480)));
+        for (Exercise e : exercises) {
+            blocks.add(new Block(e.sets(), List.of(plain(e.name() + ", " + e.reps(), Zone.Z3, 45), plain("Récupération", Zone.Z1, recovery))));
+        }
+        return build(date, Sport.STRENGTH, WorkoutType.STRENGTH, title, purpose, blocks);
+    }
+
+    private static Step plain(String label, Zone zone, int seconds) {
+        return new Step(label, zone, seconds, null, false, null, null, null, null, null, zone.rpe);
     }
 
     PlannedWorkout race(Goal goal) {
         int seconds;
         RaceFormat f = goal.method();
-        int level = athlete.level().ordinal();
+        int level = (f.triathlon() ? athlete.triathlonLevel() : athlete.level(Sport.RUN)).ordinal();
         Integer predicted = predictedSec(goal);
         if (goal.targetSec() != null) {
             seconds = goal.targetSec();
@@ -199,7 +383,7 @@ final class WorkoutFactory {
     }
 
     private int css() {
-        return athlete.cssSec() != null ? athlete.cssSec() : new int[]{150, 120, 100}[athlete.level().ordinal()];
+        return athlete.cssSec() != null ? athlete.cssSec() : new int[]{150, 120, 100}[athlete.level(Sport.SWIM).ordinal()];
     }
 
     private static Block one(Step step) { return new Block(1, List.of(step)); }
@@ -267,6 +451,19 @@ final class WorkoutFactory {
             case TRI_L -> Math.round(Paces.predictSec(vdot, 21097) / 21.097f * 1.09f);
             default -> Math.round(Paces.predictSec(vdot, 42195) / 42.195f * 1.13f);
         };
+    }
+
+    /** Séance écrite à la main ou par le coach, avec les cibles du profil pour chaque zone. */
+    PlannedWorkout custom(LocalDate date, Sport sport, String title, String purpose, List<CustomStep> steps) {
+        boolean hard = steps.stream().anyMatch(s -> s.zone() == Zone.Z4 || s.zone() == Zone.Z5);
+        WorkoutType type = switch (sport) {
+            case STRENGTH -> WorkoutType.STRENGTH;
+            case OTHER -> WorkoutType.FIXED;
+            default -> hard ? WorkoutType.QUALITY : WorkoutType.EASY;
+        };
+        List<Block> blocks = steps.stream().map(s -> one(sport == Sport.STRENGTH || sport == Sport.OTHER
+                ? plain(s.label(), s.zone(), s.seconds()) : timed(s.label(), sport, s.zone(), s.seconds(), null))).toList();
+        return build(date, sport, type, title, purpose, blocks);
     }
 
     private static PlannedWorkout build(LocalDate date, Sport sport, WorkoutType type, String title, String purpose, List<Block> blocks) {

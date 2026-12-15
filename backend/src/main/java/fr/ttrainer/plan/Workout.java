@@ -23,6 +23,9 @@ import java.util.List;
 public class Workout {
     public enum Status { PLANNED, DONE, SKIPPED }
 
+    /** Qui a créé la séance : le plan, l'utilisateur ou le coach. */
+    public enum Origin { PLAN, USER, COACH }
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     public Long id;
@@ -43,6 +46,13 @@ public class Workout {
     public List<Block> blocks;
     @Enumerated(EnumType.STRING)
     public Status status;
+    @Enumerated(EnumType.STRING)
+    public Origin origin = Origin.PLAN;
+    /** Déplacée ou modifiée à la main ou par le coach : le recalcul du plan ne la touche pas. */
+    public boolean locked;
+    public Integer feedbackRpe;
+    public Integer feedbackFeel;
+    public String feedbackNote;
 
     static Workout of(long userId, PlannedWorkout p) {
         Workout w = new Workout();

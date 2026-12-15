@@ -72,6 +72,21 @@ class PlanController {
         return service.patch(id(user), workoutId, body);
     }
 
+    @PostMapping("/workouts")
+    @ResponseStatus(HttpStatus.CREATED)
+    WorkoutDto addWorkout(@AuthenticationPrincipal String user, @RequestBody Dto.NewWorkout body) {
+        return service.addWorkout(id(user), body, Workout.Origin.USER);
+    }
+
+    @PutMapping("/workouts/{workoutId}")
+    WorkoutDto replaceWorkout(@AuthenticationPrincipal String user, @PathVariable long workoutId, @RequestBody Dto.NewWorkout body) {
+        return service.replaceWorkout(id(user), workoutId, body, Workout.Origin.USER);
+    }
+
+    @DeleteMapping("/workouts/{workoutId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void removeWorkout(@AuthenticationPrincipal String user, @PathVariable long workoutId) { service.removeWorkout(id(user), workoutId); }
+
     @GetMapping("/calendar/download")
     ResponseEntity<byte[]> download(@AuthenticationPrincipal String user) { return ics(id(user), true); }
 

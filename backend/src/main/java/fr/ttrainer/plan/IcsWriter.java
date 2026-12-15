@@ -43,7 +43,8 @@ final class IcsWriter {
 
     private static String summary(WorkoutDto w) {
         if (w.raceId() != null) return "Jour de course : " + w.title();
-        String sport = switch (w.sport()) { case RUN -> "Course à pied"; case BIKE -> "Vélo"; case SWIM -> "Natation"; case TRIATHLON -> "Triathlon"; };
+        String sport = switch (w.sport()) { case RUN -> "Course à pied"; case BIKE -> "Vélo"; case SWIM -> "Natation"; case TRIATHLON -> "Triathlon";
+            case STRENGTH -> "Renforcement"; case OTHER -> "Autre sport"; };
         return sport + " : " + w.title() + " (" + duration(w.durationMin() * 60) + ")";
     }
 

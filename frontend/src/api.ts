@@ -1,6 +1,16 @@
 export type Level = 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED'
 export type Priority = 'A' | 'B' | 'C'
-export type Sport = 'SWIM' | 'BIKE' | 'RUN' | 'TRIATHLON'
+export type Sport = 'SWIM' | 'BIKE' | 'RUN' | 'TRIATHLON' | 'STRENGTH' | 'OTHER'
+export type Discipline = 'RUN' | 'BIKE' | 'SWIM' | 'STRENGTH'
+export type Intensity = 'EASY' | 'MODERATE' | 'HARD'
+
+export interface FixedActivity {
+  day: string
+  sport: Discipline | 'OTHER'
+  label: string
+  minutes: number
+  intensity: Intensity
+}
 export type Phase = 'BASE' | 'BUILD' | 'SPECIFIC' | 'TAPER' | 'RACE' | 'RECOVERY'
 export type Zone = 'Z1' | 'Z2' | 'Z3' | 'Z4' | 'Z5' | 'RACE'
 export type Status = 'PLANNED' | 'DONE' | 'SKIPPED'
@@ -9,6 +19,7 @@ export type Format =
 
 export interface Profile {
   level: Level
+  levels?: Partial<Record<Discipline, Level>>
   weeklyMinutes: number
   maxWeeklyMinutes: number
   days: string[]
@@ -18,6 +29,39 @@ export interface Profile {
   ftp: number | null
   cssSec: number | null
   maxHr: number | null
+  sessions: Partial<Record<Discipline, number>>
+  fixedActivities: FixedActivity[]
+}
+
+export interface Best {
+  value: number
+  date: string
+}
+
+export interface Analysis {
+  activityCount: number
+  analysedDays: number
+  averageWeeklyMinutes: number
+  weeks: { start: string; minutes: Partial<Record<Sport, number>> }[]
+  run: { vdot: number; distanceM: number; timeSec: number; date: string; predictions: Record<string, number> } | null
+  ftp: Best | null
+  maxHr: Best | null
+}
+
+export interface ActivitySummary {
+  id: number
+  startTime: string
+  sport: Sport
+  durationSec: number
+  distanceM: number | null
+  avgHr: number | null
+  avgPower: number | null
+}
+
+export interface ImportResult {
+  imported: number
+  duplicates: number
+  unreadable: number
 }
 
 export interface Race {
@@ -56,6 +100,53 @@ export interface Workout {
   blocks: { repeat: number; steps: Step[] }[]
   status: Status
   raceId: number | null
+  origin: 'PLAN' | 'USER' | 'COACH'
+  locked: boolean
+  feedbackRpe: number | null
+  feedbackFeel: number | null
+  feedbackNote: string | null
+}
+
+export type ZoneName = 'Z1' | 'Z2' | 'Z3' | 'Z4' | 'Z5'
+
+export interface NewWorkout {
+  date: string
+  sport: Sport
+  title: string
+  purpose?: string
+  steps: { label?: string; minutes: number; zone: ZoneName }[]
+}
+
+export interface RaceResult {
+  id: number
+  date: string
+  name: string
+  distanceM: number
+  timeSec: number
+  raceId: number | null
+}
+
+export interface Progress {
+  results: RaceResult[]
+  records: { label: string; kind: 'TIME' | 'DISTANCE' | 'POWER'; value: number; date: string; source: 'RESULT' | 'WATCH' }[]
+  trophies: { id: string; title: string; description: string; earned: boolean; date: string | null; progress: number | null; goal: number | null }[]
+  level: { vdot: number; distanceM: number; timeSec: number; date: string; source: 'RESULT' | 'WATCH'; predictions: Record<string, number> } | null
+  totals: { doneWorkouts: number; doneMinutes: number; feedbacks: number; results: number }
+}
+
+export interface CoachAction {
+  type: 'MOVE' | 'ADD' | 'UPDATE' | 'REMOVE'
+  workoutId: number
+  date: string
+  title: string
+}
+
+export interface CoachMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  actions: CoachAction[]
+  createdAt: string
 }
 
 export interface Week {
@@ -92,10 +183,10 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
     response = await fetch(`/api${path}`, {
       method,
       headers: {
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...(csrf ? { 'X-XSRF-TOKEN': decodeURIComponent(csrf) } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
     })
   } catch {
     throw new ApiError(0, 'Pas de connexion au serveur. Vérifie ton réseau et réessaie.')

@@ -45,6 +45,19 @@ public class Profile {
     /** Niveau par sport ; un sport absent prend {@link #level}. */
     @Convert(converter = LevelsConverter.class)
     public Map<Sport, Level> levels = Map.of();
+    /** Zones choisies par l'athlète ; null : calculées depuis les repères. */
+    @Convert(converter = ZonesConverter.class)
+    public fr.ttrainer.engine.Zones zones;
+
+    static class ZonesConverter implements AttributeConverter<fr.ttrainer.engine.Zones, String> {
+        @Override
+        public String convertToDatabaseColumn(fr.ttrainer.engine.Zones value) { return value == null ? null : JsonMapper.shared().writeValueAsString(value); }
+
+        @Override
+        public fr.ttrainer.engine.Zones convertToEntityAttribute(String json) {
+            return json == null ? null : JsonMapper.shared().readValue(json, fr.ttrainer.engine.Zones.class);
+        }
+    }
 
     static class SessionsConverter implements AttributeConverter<Map<Sport, Integer>, String> {
         @Override

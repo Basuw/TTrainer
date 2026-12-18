@@ -102,7 +102,7 @@ public class CoachService {
         // L'historique commence toujours par un message de l'athlète.
         if (!history.isEmpty() && !"user".equals(history.getFirst().role())) history = history.subList(1, history.size());
         String context = CoachContext.build(today, profile, plans.races(userId), plans.workouts(userId), activities.list(userId),
-                progress.results(userId), clock.getZone());
+                progress.results(userId), clock.getZone(), plans.health(userId));
         CoachTools tools = new CoachTools(plans, userId, today);
         String reply;
         try {
@@ -126,7 +126,7 @@ public class CoachService {
         if (profile == null) return null;
         LocalDate today = LocalDate.now(clock);
         String context = CoachContext.build(today, profile, plans.races(userId), plans.workouts(userId), activities.list(userId),
-                progress.results(userId), clock.getZone());
+                progress.results(userId), clock.getZone(), plans.health(userId));
         String ask = """
                 <bilan_automatique>
                 Message envoyé par l'app, pas par l'athlète. %s

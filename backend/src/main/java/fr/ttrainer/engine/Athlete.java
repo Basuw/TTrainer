@@ -11,10 +11,17 @@ import java.util.Set;
  * @param level    niveau général, utilisé pour un sport sans niveau propre
  * @param sessions séances voulues par semaine et par discipline, séances fixes comprises ; absente = calculée
  * @param levels   niveau par sport ; un sport absent prend le niveau général
+ * @param zones    zones choisies par l'athlète, prioritaires sur le calcul depuis les repères
  */
 public record Athlete(Level level, int weeklyMinutes, int maxWeeklyMinutes, Set<DayOfWeek> days, DayOfWeek longDay,
                       Integer refDistanceM, Integer refTimeSec, Integer ftp, Integer cssSec, Integer maxHr,
-                      Map<Sport, Integer> sessions, List<FixedActivity> fixed, Map<Sport, Level> levels) {
+                      Map<Sport, Integer> sessions, List<FixedActivity> fixed, Map<Sport, Level> levels, Zones zones) {
+
+    public Athlete(Level level, int weeklyMinutes, int maxWeeklyMinutes, Set<DayOfWeek> days, DayOfWeek longDay,
+                   Integer refDistanceM, Integer refTimeSec, Integer ftp, Integer cssSec, Integer maxHr,
+                   Map<Sport, Integer> sessions, List<FixedActivity> fixed, Map<Sport, Level> levels) {
+        this(level, weeklyMinutes, maxWeeklyMinutes, days, longDay, refDistanceM, refTimeSec, ftp, cssSec, maxHr, sessions, fixed, levels, Zones.NONE);
+    }
 
     public Athlete(Level level, int weeklyMinutes, int maxWeeklyMinutes, Set<DayOfWeek> days, DayOfWeek longDay,
                    Integer refDistanceM, Integer refTimeSec, Integer ftp, Integer cssSec, Integer maxHr,

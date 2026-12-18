@@ -402,4 +402,29 @@ class PlanEngineTest {
         assertTrue(held.get(1).plannedMinutes() < normal.get(1).plannedMinutes(), "maintenue < normale");
         assertTrue(held.get(2).plannedMinutes() < normal.get(2).plannedMinutes(), "la progression repart d'un cran plus bas");
     }
+
+    @Test
+    void seanceLibreEnBouclesAvecZonesPersonnelles() {
+        Athlete base = athlete(Level.INTERMEDIATE, 300, 480, AVAILABILITIES.get(3));
+        List<CustomBlock> blocks = List.of(
+                new CustomBlock(1, List.of(new CustomStep("Échauffement", Zone.Z2, 900))),
+                new CustomBlock(6, List.of(new CustomStep("400 m", Zone.Z5, 0, 400), new CustomStep("Trot", Zone.Z1, 60))));
+        PlannedWorkout auto = PlanEngine.custom(base, LocalDate.of(2027, 1, 5), Sport.RUN, "Fractionné", "", blocks);
+        assertEquals(WorkoutType.QUALITY, auto.type(), "des efforts en Z5 : séance de qualité");
+        assertEquals(6, auto.blocks().get(1).repeat());
+        Step fast = auto.blocks().get(1).steps().get(0);
+        assertTrue(fast.byDistance());
+        assertEquals(400, fast.distanceM());
+
+        List<Zones.Range> run = List.of(new Zones.Range(400, 420), new Zones.Range(330, 360), new Zones.Range(290, 300),
+                new Zones.Range(270, 280), new Zones.Range(240, 250));
+        Athlete own = new Athlete(base.level(), 300, 480, base.days(), SUNDAY, 10000, 3000, 220, 115, 190, Map.of(), List.of(), Map.of(),
+                new Zones(run, null, null, null));
+        Step mine = PlanEngine.custom(own, LocalDate.of(2027, 1, 5), Sport.RUN, "Fractionné", "", blocks).blocks().get(1).steps().get(0);
+        assertEquals(240, mine.low(), "la zone choisie remplace le calcul");
+        assertEquals(250, mine.high());
+        assertEquals(98, mine.durationSec(), "400 m à 4:05 /km");
+        assertEquals(PlanEngine.computedZones(base).bike().get(3), PlanEngine.computedZones(own).bike().get(3), "vélo non réglé : calcul gardé");
+        assertNotNull(PlanEngine.computedZones(base).run());
+    }
 }

@@ -9,6 +9,7 @@ const PATHS = {
   flag: 'M6 22V3M6 4h12l-3 4 3 4H6',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
   pulse: 'M2 12h4l3-7 4 14 3-7h6',
+  heart: 'M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.5-7 10-7 10z',
   upload: 'M12 16V4M7 9l5-5 5 5M4 15v5h16v-5',
   watch: 'M8 2h8l1 4H7zM8 22h8l1-4H7zM6 6h12v12H6zM12 9v3l2 1',
   check: 'M4 12l5 5L20 6',
@@ -63,12 +64,15 @@ export function WorkoutRow({ workout, detailed = false }: { workout: Workout; de
           <strong>{workout.title}</strong>
           <span className="meta">
             {race ? 'Jour de course' : SPORTS[workout.sport]} · {race ? 'environ ' : ''}{minutes(workout.durationMin)}
+            {workout.elevationM !== null && workout.elevationM > 0 && ` · D+ ${workout.elevationM} m`}
             {fixed && workout.origin === 'PLAN' && ' · fixe'}
             {workout.origin === 'COACH' && ' · coach'}{workout.origin === 'USER' && ' · ajoutée'}
           </span>
         </span>
-        {workout.status === 'DONE' && <span className="state done"><Icon name="check" /><span className="sr-only">Faite</span></span>}
-        {workout.status === 'SKIPPED' && <span className="state">Pas faite</span>}
+        {workout.status === 'DONE' && (
+          <span className="state done"><Icon name="check" /><span>Faite{workout.feedbackRpe ? ` · ${workout.feedbackRpe}/10` : ''}</span></span>
+        )}
+        {workout.status === 'SKIPPED' && <span className="state skipped"><Icon name="close" /><span className="sr-only">Pas faite</span></span>}
       </span>
       {detailed && <Intensity workout={workout} />}
     </Link>

@@ -60,10 +60,13 @@ public final class PlanEngine {
     private final Map<LocalDate, Adjust> adjustments;
 
     /** Séance ajoutée hors du calcul du plan. La zone RACE n'est pas permise : elle dépend d'une course. */
-    public static PlannedWorkout custom(Athlete athlete, LocalDate date, Sport sport, String title, String purpose, List<CustomStep> steps) {
-        if (steps.stream().anyMatch(s -> s.zone() == Zone.RACE)) throw new IllegalArgumentException("zone RACE");
-        return new WorkoutFactory(athlete).custom(date, sport, title, purpose, steps);
+    public static PlannedWorkout custom(Athlete athlete, LocalDate date, Sport sport, String title, String purpose, List<CustomBlock> blocks) {
+        if (blocks.stream().flatMap(b -> b.steps().stream()).anyMatch(s -> s.zone() == Zone.RACE)) throw new IllegalArgumentException("zone RACE");
+        return new WorkoutFactory(athlete).custom(date, sport, title, purpose, blocks);
     }
+
+    /** Zones calculées depuis les repères du profil. */
+    public static Zones computedZones(Athlete athlete) { return WorkoutFactory.computed(athlete); }
 
     private PlanEngine(Athlete athlete, List<Goal> goals, Map<LocalDate, Adjust> adjustments) {
         this.adjustments = adjustments;

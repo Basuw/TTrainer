@@ -21,6 +21,9 @@ import java.util.List;
 
 @Entity
 public class Workout {
+    public static final java.util.Set<String> PAIN_AREAS = java.util.Set.of("foot", "ankle", "achilles", "shin", "calf", "knee", "thigh",
+            "hip", "lower_back", "upper_back", "shoulder", "other");
+
     public enum Status { PLANNED, DONE, SKIPPED }
 
     /** Qui a créé la séance : le plan, l'utilisateur ou le coach. */
@@ -53,6 +56,12 @@ public class Workout {
     public Integer feedbackRpe;
     public Integer feedbackFeel;
     public String feedbackNote;
+    /** Douleur de 0 à 10 après la séance, et sa zone (voir {@link #PAIN_AREAS}). */
+    public Integer feedbackPain;
+    /** Dénivelé positif en mètres (course, vélo), facultatif. */
+    @Column(name = "elevation_m")
+    public Integer elevationM;
+    public String feedbackPainArea;
     /** Détail saisi à la main (muscles, exercices, séries) ; null pour une séance du plan. */
     @Convert(converter = LogConverter.class)
     public Dto.WorkoutLog log;

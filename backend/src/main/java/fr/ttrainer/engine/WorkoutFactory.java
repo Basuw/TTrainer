@@ -415,8 +415,9 @@ final class WorkoutFactory {
             case TRI_L -> new int[]{4, 8};
             default -> new int[]{6, 10};
         };
-        Integer low = css() + offset[0], high = css() + offset[1];
-        boolean known = athlete.cssSec() != null;
+        Zones.Range own = athlete.zones().of(Sport.SWIM, zone);
+        Integer low = own != null ? own.low() : css() + offset[0], high = own != null ? own.high() : css() + offset[1];
+        boolean known = athlete.cssSec() != null || own != null;
         return new Step(label, zone, Math.round(meters * (low + high) / 200f), meters, true,
                 known ? Metric.SEC_PER_100M : null, known ? low : null, known ? high : null, null, null, zone.rpe);
     }
@@ -442,17 +443,42 @@ final class WorkoutFactory {
 
     /** Effort de course en distance (400 m, 1000 m…) avec une allure précise. */
     private Step meters(String label, Zone zone, int meters, Target target, Goal goal) {
-        int pace = pace(target, zone, goal), seconds = meters * pace / 1000;
-        boolean known = vdot != null;
-        boolean hr = athlete.maxHr() != null && zone != Zone.RACE && seconds >= 120;
-        return new Step(label, zone, seconds, meters, true, known ? Metric.SEC_PER_KM : null, known ? pace - 3 : null, known ? pace + 3 : null,
-                hr ? Math.round(athlete.maxHr() * HR[zone.ordinal()][0] / 100f) : null, hr ? Math.round(athlete.maxHr() * HR[zone.ordinal()][1] / 100f) : null, zone.rpe);
+        Zones.Range own = target == null ? athlete.zones().of(Sport.RUN, zone) : null;
+        int pace = own != null ? (own.low() + own.high()) / 2 : pace(target, zone, goal), seconds = meters * pace / 1000;
+        boolean known = vdot != null || own != null;
+        Integer[] hr = hr(zone, seconds);
+        return new Step(label, zone, seconds, meters, true, known ? Metric.SEC_PER_KM : null,
+                known ? (own != null ? own.low() : pace - 3) : null, known ? (own != null ? own.high() : pace + 3) : null, hr[0], hr[1], zone.rpe);
+    }
+
+    /** Fourchette de FC d'une étape : zone personnelle, sinon % de la FC max ; rien sous 2 minutes (la FC n'a pas le temps de monter). */
+    private Integer[] hr(Zone zone, int seconds) {
+        if (zone == Zone.RACE || seconds < 120) return new Integer[]{null, null};
+        Zones.Range own = athlete.zones().hr(zone);
+        if (own != null) return new Integer[]{own.low(), own.high()};
+        if (athlete.maxHr() == null) return new Integer[]{null, null};
+        return new Integer[]{Math.round(athlete.maxHr() * HR[zone.ordinal()][0] / 100f), Math.round(athlete.maxHr() * HR[zone.ordinal()][1] / 100f)};
     }
 
     private Step timed(String label, Sport sport, Zone zone, int seconds, Goal goal, Target target) {
         Metric metric = null;
         Integer low = null, high = null, distance = null;
-        if (sport == Sport.RUN && vdot != null) {
+        Zones.Range own = target == null ? athlete.zones().of(sport, zone) : null;
+        if (own != null && sport == Sport.RUN) {
+            metric = Metric.SEC_PER_KM;
+            low = own.low();
+            high = own.high();
+            distance = Math.round(seconds * 2000f / (low + high));
+        } else if (own != null && sport == Sport.BIKE) {
+            metric = Metric.WATTS;
+            low = own.low();
+            high = own.high();
+        } else if (own != null && sport == Sport.SWIM) {
+            metric = Metric.SEC_PER_100M;
+            low = own.low();
+            high = own.high();
+            distance = Math.round(seconds * 200f / (low + high));
+        } else if (sport == Sport.RUN && vdot != null) {
             metric = Metric.SEC_PER_KM;
             if (zone == Zone.RACE || target != null) {
                 int pace = pace(target, zone, goal);
@@ -474,13 +500,8 @@ final class WorkoutFactory {
             low = Math.round(athlete.ftp() * range[0] / 100f);
             high = Math.round(athlete.ftp() * range[1] / 100f);
         }
-        Integer hrLow = null, hrHigh = null;
-        // Sur un effort de moins de 2 minutes, la fréquence cardiaque n'a pas le temps de monter.
-        if (athlete.maxHr() != null && zone != Zone.RACE && seconds >= 120) {
-            hrLow = Math.round(athlete.maxHr() * HR[zone.ordinal()][0] / 100f);
-            hrHigh = Math.round(athlete.maxHr() * HR[zone.ordinal()][1] / 100f);
-        }
-        return new Step(label, zone, seconds, distance, false, metric, low, high, hrLow, hrHigh, zone.rpe);
+        Integer[] hr = hr(zone, seconds);
+        return new Step(label, zone, seconds, distance, false, metric, low, high, hr[0], hr[1], zone.rpe);
     }
 
     private int runRacePace(Goal goal) {
@@ -498,16 +519,45 @@ final class WorkoutFactory {
     }
 
     /** Séance écrite à la main ou par le coach, avec les cibles du profil pour chaque zone. */
-    PlannedWorkout custom(LocalDate date, Sport sport, String title, String purpose, List<CustomStep> steps) {
-        boolean hard = steps.stream().anyMatch(s -> s.zone() == Zone.Z4 || s.zone() == Zone.Z5);
+    PlannedWorkout custom(LocalDate date, Sport sport, String title, String purpose, List<CustomBlock> input) {
+        boolean hard = input.stream().flatMap(b -> b.steps().stream()).anyMatch(s -> s.zone() == Zone.Z4 || s.zone() == Zone.Z5);
         WorkoutType type = switch (sport) {
             case STRENGTH -> WorkoutType.STRENGTH;
             case OTHER -> WorkoutType.FIXED;
             default -> hard ? WorkoutType.QUALITY : WorkoutType.EASY;
         };
-        List<Block> blocks = steps.stream().map(s -> one(sport == Sport.STRENGTH || sport == Sport.OTHER
-                ? plain(s.label(), s.zone(), s.seconds()) : timed(s.label(), sport, s.zone(), s.seconds(), null))).toList();
+        List<Block> blocks = input.stream().map(b -> new Block(b.repeat(), b.steps().stream().map(s -> customStep(sport, s)).toList())).toList();
         return build(date, sport, type, title, purpose, blocks);
+    }
+
+    // shortcut: vitesse à vélo par zone, sans tenir compte du profil ni du terrain ; à calculer depuis les watts si besoin.
+    private static final int[] BIKE_KMH = {22, 26, 30, 33, 36};
+
+    private Step customStep(Sport sport, CustomStep s) {
+        if (sport == Sport.STRENGTH || sport == Sport.OTHER) return plain(s.label(), s.zone(), s.seconds());
+        if (s.meters() == null) return timed(s.label(), sport, s.zone(), s.seconds(), null);
+        return switch (sport) {
+            case RUN -> meters(s.label(), s.zone(), s.meters(), null, null);
+            case SWIM -> swimStep(s.label(), s.zone(), s.meters(), null);
+            default -> {
+                Step t = timed(s.label(), sport, s.zone(), Math.round(s.meters() * 3.6f / BIKE_KMH[s.zone().ordinal()]), null);
+                yield new Step(t.label(), t.zone(), t.durationSec(), s.meters(), true, t.metric(), t.low(), t.high(), t.hrLow(), t.hrHigh(), t.rpe());
+            }
+        };
+    }
+
+    /** Zones calculées depuis les repères du profil (null quand le repère manque), pour les montrer à côté des zones personnelles. */
+    static Zones computed(Athlete athlete) {
+        WorkoutFactory f = new WorkoutFactory(athlete);
+        List<Zones.Range> run = f.vdot == null ? null : java.util.Arrays.stream(RUN_FRACTIONS)
+                .map(r -> new Zones.Range(Paces.secPerKm(f.vdot, r[1]), Paces.secPerKm(f.vdot, r[0]))).toList();
+        List<Zones.Range> bike = athlete.ftp() == null ? null : java.util.Arrays.stream(BIKE_FTP)
+                .map(r -> new Zones.Range(Math.round(athlete.ftp() * r[0] / 100f), Math.round(athlete.ftp() * r[1] / 100f))).toList();
+        List<Zones.Range> swim = athlete.cssSec() == null ? null : java.util.Arrays.stream(SWIM_OFFSET)
+                .map(r -> new Zones.Range(athlete.cssSec() + r[0], athlete.cssSec() + r[1])).toList();
+        List<Zones.Range> hr = athlete.maxHr() == null ? null : java.util.Arrays.stream(HR)
+                .map(r -> new Zones.Range(Math.round(athlete.maxHr() * r[0] / 100f), Math.round(athlete.maxHr() * r[1] / 100f))).toList();
+        return new Zones(run, bike, swim, hr);
     }
 
     private static PlannedWorkout build(LocalDate date, Sport sport, WorkoutType type, String title, String purpose, List<Block> blocks) {

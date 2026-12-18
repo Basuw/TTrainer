@@ -23,6 +23,7 @@ import java.util.Map;
 class CoachTools implements CoachModel.Tools {
     static final int MAX_CHANGES = 15;
     static final int HORIZON_DAYS = 56;
+    static final int PAST_DAYS = 30;
 
     /** Un changement fait sur le plan, montré à l'utilisateur sous la réponse. */
     record Action(String type, Long workoutId, LocalDate date, String title) {}
@@ -47,9 +48,13 @@ class CoachTools implements CoachModel.Tools {
             new CoachModel.Tool("move_workout", "Déplace une séance à faire à une autre date.",
                     Map.of("properties", Map.of("id", ID, "date", DATE), "required", List.of("id", "date"))),
             new CoachModel.Tool("add_workout",
-                    "Ajoute une séance (y compris renforcement ou autre sport). Les allures, watts et fréquences cardiaques sont calculés depuis le profil pour chaque zone.",
+                    "Ajoute une séance (y compris renforcement ou autre sport). Les allures, watts et fréquences cardiaques sont calculés depuis le profil pour chaque zone. "
+                            + "Avec done=true, enregistre une séance déjà faite (aujourd'hui ou dans les " + PAST_DAYS + " derniers jours), "
+                            + "avec l'effort ressenti si l'athlète le donne : elle compte pour sa forme.",
                     Map.of("properties", Map.of("date", DATE, "sport", SPORT, "title", Map.of("type", "string"),
-                                    "purpose", Map.of("type", "string", "description", "Pourquoi cette séance, en une ou deux phrases."), "steps", STEPS),
+                                    "purpose", Map.of("type", "string", "description", "Pourquoi cette séance, en une ou deux phrases."), "steps", STEPS,
+                                    "done", Map.of("type", "boolean", "description", "Séance déjà faite par l'athlète."),
+                                    "rpe", Map.of("type", "integer", "minimum", 1, "maximum", 10, "description", "Effort ressenti d'une séance faite, de 1 à 10.")),
                             "required", List.of("date", "sport", "title", "purpose", "steps"))),
             new CoachModel.Tool("update_workout", "Réécrit une séance à faire : titre, objectif et étapes. La date reste la même.",
                     Map.of("properties", Map.of("id", ID, "sport", SPORT, "title", Map.of("type", "string"),
@@ -96,7 +101,20 @@ class CoachTools implements CoachModel.Tools {
                     WorkoutDto w = plans.patch(userId, id(in), new WorkoutPatch(null, date));
                     yield done("MOVE", w);
                 }
-                case "add_workout" -> done("ADD", plans.addWorkout(userId, workout(in, future(date(in, "date"))), Workout.Origin.COACH));
+                case "add_workout" -> {
+                    if (!Boolean.TRUE.equals(in.get("done"))) yield done("ADD", plans.addWorkout(userId, workout(in, future(date(in, "date"))), Workout.Origin.COACH));
+                    LocalDate date = date(in, "date");
+                    if (date.isAfter(today) || date.isBefore(today.minusDays(PAST_DAYS))) {
+                        throw new CoachModel.ToolError("Une séance faite date d'aujourd'hui (" + today + ") ou des " + PAST_DAYS + " derniers jours.");
+                    }
+                    NewWorkout w = workout(in, date);
+                    WorkoutDto added = plans.addWorkout(userId, new NewWorkout(date, w.sport(), w.title(), w.purpose(), w.steps(), true, null, null),
+                            Workout.Origin.COACH);
+                    if (in.get("rpe") instanceof Number rpe) {
+                        added = plans.patch(userId, added.id(), new WorkoutPatch(null, null, rpe.intValue(), null, null, null, null));
+                    }
+                    yield done("ADD", added);
+                }
                 case "update_workout" -> done("UPDATE", plans.replaceWorkout(userId, id(in), workout(in, null), Workout.Origin.COACH));
                 case "remove_workout" -> {
                     long id = id(in);

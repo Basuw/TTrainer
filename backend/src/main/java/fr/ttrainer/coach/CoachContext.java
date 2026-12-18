@@ -59,7 +59,8 @@ final class CoachContext {
     private CoachContext() {}
 
     static String build(LocalDate today, ProfileDto profile, List<RaceDto> races, List<WorkoutDto> workouts,
-                        List<ActivityService.Summary> activities, List<ProgressService.Result> results, ZoneId zone) {
+                        List<ActivityService.Summary> activities, List<ProgressService.Result> results, ZoneId zone,
+                        fr.ttrainer.plan.Dto.HealthDto health) {
         StringBuilder c = new StringBuilder("<contexte>\n");
         c.append("Aujourd'hui : ").append(day(today)).append(' ').append(today).append('\n');
         c.append("Profil : niveau ").append(profile.level()).append(", ").append(profile.weeklyMinutes()).append(" min par semaine en ce moment, ")
@@ -102,6 +103,14 @@ final class CoachContext {
                         .append(a.avgPower() == null ? "" : ", " + a.avgPower() + " W").append('\n');
             }
         }
+        if (health != null) {
+            fr.ttrainer.engine.Form f = health.form();
+            c.append("Forme calculée : ").append(f.state()).append(f.score() == null ? "" : ", score " + f.score() + "/100")
+                    .append(", charge des 7 derniers jours / charge habituelle : ").append(f.ratio()).append(", récupération restante ")
+                    .append(f.recoveryHours()).append(" h");
+            if (health.pain() != null && health.pain() > 0) c.append(", douleur récente ").append(health.pain()).append("/10 (").append(health.painArea()).append(')');
+            c.append('\n');
+        }
         return c.append("</contexte>").toString();
     }
 
@@ -110,8 +119,10 @@ final class CoachContext {
                 .append(w.sport()).append(' ').append(w.type()).append(" « ").append(w.title()).append(" » ").append(w.durationMin()).append(" min ")
                 .append(w.status());
         if (w.origin() != null && w.origin() != fr.ttrainer.plan.Workout.Origin.PLAN) s.append(" (ajoutée : ").append(w.origin()).append(')');
+        if (w.elevationM() != null) s.append(" D+ ").append(w.elevationM()).append(" m");
         if (w.feedbackRpe() != null) s.append(" effort ressenti ").append(w.feedbackRpe()).append("/10");
         if (w.feedbackFeel() != null) s.append(" forme ").append(w.feedbackFeel()).append("/5");
+        if (w.feedbackPain() != null && w.feedbackPain() > 0) s.append(" douleur ").append(w.feedbackPain()).append("/10 (").append(w.feedbackPainArea()).append(')');
         if (w.feedbackNote() != null) s.append(" note : \"").append(w.feedbackNote().replace('\n', ' ')).append('"');
         return s.toString();
     }

@@ -111,6 +111,18 @@ Affûtage, semaine de course comprise : 2 semaines du 5 km au semi (et triathlon
 
 Le réglage reste enregistré : la suite du plan repart de ce volume, et l'indicateur de faisabilité en tient compte. Pour un abonné, le coach relit ensuite la semaine qui vient (un appel, changements limités aux 7 prochains jours) et écrit un mot dans le chat.
 
+### 1.11 La forme, la récupération et la douleur (sans IA)
+
+Calcul dans `engine/Form.java`, affiché sur Aujourd'hui et dans la rubrique Santé.
+
+- **Charge d'une séance** = minutes × effort ressenti de 1 à 10 (sRPE de Foster). Sans note : effort estimé d'après le type de séance (facile 3, sortie longue 5, qualité 7…) ou, pour une activité de la montre, d'après la FC moyenne / FC max.
+- **Habitude** = moyenne glissante de la charge sur 42 jours ; **fatigue** = sur 7 jours (Banister). Rapport fatigue / habitude au-delà de 1,3 : la charge monte trop vite, risque de blessure (Gabbett 2016).
+- **Score de 0 à 100** : 60 quand la charge est stable, plus haut quand la fatigue baisse, plus bas quand elle grimpe ; −15 si la dernière forme notée est « fatigué » ou pire, −10 si la récupération n'est pas finie.
+- **États** : pas encore jugée (moins de 2 semaines d'entraînement), frais (≥ 75), en forme, fatigue présente (rapport > 1,3 ou score < 50), fatigue élevée (rapport > 1,5 ou score < 30).
+- **Récupération** : environ 1 h par 10 points de charge (45 min facile ≈ 13 h, 1 h de fractionné ≈ 42 h), plafonnée à 4 jours, +25 % quand la fatigue dépasse nettement l'habitude.
+- **Conseil du jour** : pour chaque séance du jour, selon le type et l'état (ex. fatigue élevée : remplacer l'intensité par de la zone 2 ou décaler d'1 à 2 jours). Une douleur notée dans les 3 derniers jours passe avant : 7/10 et plus, pas de séance ; 4 à 6, facile seulement ; moins, à surveiller.
+- **Douleur** : notée après la séance (zone + intensité 0 à 10), suivie 90 jours dans Santé ; une même zone touchée 3 fois appelle l'avis d'un professionnel de santé.
+
 ## 2. Les bases scientifiques
 
 | Règle du moteur | Source |

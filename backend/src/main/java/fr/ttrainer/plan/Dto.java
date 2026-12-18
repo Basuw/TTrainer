@@ -69,28 +69,49 @@ public final class Dto {
 
     public record WorkoutDto(long id, String slot, LocalDate date, Sport sport, WorkoutType type, String title, String purpose, int durationMin,
                              Integer distanceM, List<Block> blocks, Workout.Status status, Long raceId, Workout.Origin origin,
-                             boolean locked, Integer feedbackRpe, Integer feedbackFeel, String feedbackNote, WorkoutLog log) {
+                             boolean locked, Integer feedbackRpe, Integer feedbackFeel, String feedbackNote, Integer feedbackPain, String feedbackPainArea,
+                             WorkoutLog log, Integer elevationM) {
         public static WorkoutDto of(Workout w) {
             return new WorkoutDto(w.id, w.slot, w.date, w.sport, w.type, w.title, w.purpose, w.durationMin, w.distanceM, w.blocks, w.status,
-                    w.raceId, w.origin, w.locked, w.feedbackRpe, w.feedbackFeel, w.feedbackNote, w.log);
+                    w.raceId, w.origin, w.locked, w.feedbackRpe, w.feedbackFeel, w.feedbackNote, w.feedbackPain, w.feedbackPainArea, w.log, w.elevationM);
         }
     }
 
-    /** Champs absents : inchangés. Le retour (effort ressenti de 1 à 10, forme de 1 à 5, note) se donne sur une séance faite. */
-    public record WorkoutPatch(Workout.Status status, LocalDate date, Integer feedbackRpe, Integer feedbackFeel, String feedbackNote) {
-        public WorkoutPatch(Workout.Status status, LocalDate date) { this(status, date, null, null, null); }
+    /**
+     * Champs absents : inchangés. Le retour (effort ressenti de 1 à 10, forme de 1 à 5, note, douleur de 0 à 10 et sa zone)
+     * se donne sur une séance faite.
+     */
+    public record WorkoutPatch(Workout.Status status, LocalDate date, Integer feedbackRpe, Integer feedbackFeel, String feedbackNote,
+                               Integer feedbackPain, String feedbackPainArea) {
+        public WorkoutPatch(Workout.Status status, LocalDate date) { this(status, date, null, null, null, null, null); }
     }
 
-    /** Une étape d'une séance écrite à la main ou par le coach : durée et zone d'effort. */
-    public record StepInput(String label, int minutes, Zone zone) {}
+    /**
+     * Une étape d'une séance écrite à la main ou par le coach : zone d'effort, et sa durée ({@code minutes} ou {@code seconds})
+     * ou sa distance ({@code meters}, course, vélo ou natation).
+     */
+    public record StepInput(String label, Integer minutes, Zone zone, Integer seconds, Integer meters) {
+        public StepInput(String label, int minutes, Zone zone) { this(label, minutes, zone, null, null); }
+    }
+
+    /** Un bloc répété : {@code repeat} fois la suite d'étapes (ex. 6 × 400 m Z5 + 1 min Z1). */
+    public record BlockInput(Integer repeat, List<StepInput> steps) {}
+
+    /** Zones choisies par l'athlète (null : aucune) et zones calculées depuis ses repères (null là où un repère manque). */
+    public record ZonesDto(fr.ttrainer.engine.Zones custom, fr.ttrainer.engine.Zones computed) {}
 
     /**
      * Séance ajoutée à la main ou par le coach. {@code done} : activité déjà faite (date passée permise), avec sa distance
-     * réelle et son détail facultatif.
+     * réelle, son D+ ({@code elevationM}, course et vélo) et son détail facultatif. {@code blocks} (blocs répétés) remplace {@code steps} quand il est donné.
      */
     public record NewWorkout(LocalDate date, Sport sport, String title, String purpose, List<StepInput> steps,
-                             Boolean done, Integer distanceM, WorkoutLog log) {
+                             Boolean done, Integer distanceM, WorkoutLog log, List<BlockInput> blocks, Integer elevationM) {
         public boolean isDone() { return Boolean.TRUE.equals(done); }
+
+        public NewWorkout(LocalDate date, Sport sport, String title, String purpose, List<StepInput> steps,
+                          Boolean done, Integer distanceM, WorkoutLog log) {
+            this(date, sport, title, purpose, steps, done, distanceM, log, null, null);
+        }
 
         public NewWorkout(LocalDate date, Sport sport, String title, String purpose, List<StepInput> steps) {
             this(date, sport, title, purpose, steps, false, null, null);
@@ -105,8 +126,18 @@ public final class Dto {
     /** Une série. Tout est facultatif : répétitions, charge en kg, durée en secondes (gainage). */
     public record SetLog(Integer reps, Double weightKg, Integer seconds) {}
 
+    /** {@code form} : null sans profil. {@code advice} : conseil du jour selon la forme, par séance à faire aujourd'hui. */
     public record PlanDto(LocalDate today, List<Week> weeks, List<String> warnings, List<RaceDto> races, List<WorkoutDto> workouts,
-                          Map<Long, Feasibility.Check> feasibility) {}
+                          Map<Long, Feasibility.Check> feasibility, fr.ttrainer.engine.Form form, Map<Long, String> advice) {}
+
+    /** Douleur notée après une séance faite. */
+    public record PainDto(long workoutId, LocalDate date, String title, Sport sport, int pain, String area, String note) {}
+
+    /**
+     * Santé : forme du moment, dernière douleur notée dans les 3 derniers jours (0 : plus de douleur), et les douleurs
+     * des 90 derniers jours, la plus récente d'abord.
+     */
+    public record HealthDto(fr.ttrainer.engine.Form form, Integer pain, String painArea, List<PainDto> pains) {}
 
     /** Temps minimum par semaine pour les séances voulues, et le format de course qui le fixe. */
     public record ProfileCheck(int minimumWeekMinutes, RaceFormat format) {}

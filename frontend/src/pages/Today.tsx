@@ -4,6 +4,7 @@ import { useApp } from '../context'
 import { addDays, capital, DAY_NAMES, daysBetween, longDate, minutes, monday, PHASES, raceLabel } from '../format'
 import { Icon, sportClass, WorkoutRow } from '../ui'
 import { AddActivity } from './AddActivity'
+import { adviceClass, FormCard } from '../health'
 
 export function Today() {
   const { plan, review } = useApp()
@@ -85,11 +86,26 @@ export function Today() {
         </section>
       )}
 
+      {plan.form && (
+        <Link to="/sante" className="form-link" aria-label="Ta forme : voir la rubrique Santé">
+          <FormCard form={plan.form} compact />
+        </Link>
+      )}
+
       {goal && (
         <section>
           <h2>Ta séance du jour</h2>
           {todays.length > 0
-            ? <div className="stack">{todays.map((w) => <WorkoutRow key={w.id} workout={w} detailed />)}</div>
+            ? (
+              <div className="stack">
+                {todays.map((w) => (
+                  <div key={w.id} className="stack">
+                    <WorkoutRow workout={w} detailed />
+                    {plan.advice[w.id] && <p className={adviceClass(plan.form, plan.advice[w.id])} role="note"><strong>Selon ta forme</strong> {plan.advice[w.id]}</p>}
+                  </div>
+                ))}
+              </div>
+            )
             : <p className="rest-day">Repos aujourd'hui. C'est pendant la récupération que tu progresses.</p>}
         </section>
       )}

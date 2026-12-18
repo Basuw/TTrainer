@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
-import { api, type Status, type Step, type Workout, type WorkoutLog } from '../api'
+import { api, type PainArea, type Status, type Step, type Workout, type WorkoutLog } from '../api'
+import { adviceClass, EFFORTS, FEELS, FeelPicker, PAIN_AREAS, PainPicker, Scale } from '../health'
 import { BodyMap } from '../body'
 import { useApp } from '../context'
 import { addDays, capital, clock, fullDate, km, minutes, monday, parseClock, seconds, shortDate, SPORTS, target } from '../format'
 import { describeSet, ExerciseTips, useExercises } from '../strength'
-import { Field, Form, Icon, Intensity, Segmented, sportClass, useAction } from '../ui'
+import { Field, Form, Icon, Intensity, sportClass, useAction } from '../ui'
 
 const ORIGINS = { PLAN: null, USER: 'Ajoutée par toi', COACH: 'Ajoutée par le coach' }
 
@@ -17,6 +18,13 @@ export function WorkoutPage() {
   const [moving, setMoving] = useState(false)
   const [date, setDate] = useState('')
   const workout = plan.workouts.find((w) => w.id === Number(id))
+  const done = workout?.status === 'DONE'
+  const moveButton = () => (
+    <button disabled={busy} aria-expanded={moving} onClick={() => {
+      setDate(done || workout!.date > plan.today ? workout!.date : plan.today)
+      setMoving(!moving)
+    }}>Déplacer</button>
+  )
 
   if (!workout) {
     return (
@@ -62,9 +70,13 @@ export function WorkoutPage() {
         <div><dt>Sport</dt><dd>{SPORTS[workout.sport]}</dd></div>
         <div><dt>Durée</dt><dd>{race && '≈ '}{minutes(workout.durationMin)}</dd></div>
         {workout.distanceM && <div><dt>Distance</dt><dd>{!race && !measured && '≈ '}{workout.sport === 'SWIM' && measured ? `${workout.distanceM} m` : km(workout.distanceM)}</dd></div>}
+        {workout.elevationM !== null && workout.elevationM > 0 && <div><dt>D+</dt><dd>{workout.elevationM} m</dd></div>}
         {pace && <div><dt>Allure</dt><dd>{pace} /km</dd></div>}
       </dl>
       <p className="purpose">{workout.purpose}</p>
+      {plan.advice[workout.id] && (
+        <p className={adviceClass(plan.form, plan.advice[workout.id])} role="note"><strong>Selon ta forme</strong> {plan.advice[workout.id]}</p>
+      )}
       <Intensity workout={workout} />
 
       {workout.blocks.length > 0 && (
@@ -88,12 +100,7 @@ export function WorkoutPage() {
             {added
               ? <button disabled={busy} onClick={remove}>Supprimer la séance</button>
               : <button disabled={busy} onClick={() => void run(() => patch({ status: 'SKIPPED' }))}>Je ne la ferai pas</button>}
-            {!race && (
-              <button disabled={busy} aria-expanded={moving} onClick={() => {
-                setDate(workout.date > plan.today ? workout.date : plan.today)
-                setMoving(!moving)
-              }}>Déplacer</button>
-            )}
+            {!race && moveButton()}
             {!race && (
               <button className="ghost" onClick={() => navigate('/coach', {
                 state: { draft: `À propos de la séance « ${workout.title} » du ${shortDate(workout.date)} (#${workout.id}) : ` },
@@ -104,17 +111,20 @@ export function WorkoutPage() {
           <>
             <p className="status">{workout.status === 'DONE' ? 'Séance faite' : 'Séance pas faite'}</p>
             <button disabled={busy} onClick={() => void run(() => patch({ status: 'PLANNED' }))}>Annuler</button>
+            {!race && moveButton()}
           </>
         )}
       </div>
-      {moving && workout.status === 'PLANNED' && (
+      {moving && !race && (
         <Form submit="Déplacer la séance" label="Déplacer la séance" onSubmit={async () => {
           await patch({ date })
           setMoving(false)
         }}>
-          <Field label="Nouvelle date" help="La séance garde cette date, même si le plan est recalculé ensuite. Sur ordinateur, tu peux aussi la glisser dans la semaine.">
+          <Field label="Nouvelle date" help={done ? 'Le jour où tu l\'as faite. Tu peux aussi la glisser dans la semaine du plan.'
+            : 'La séance garde cette date, même si le plan est recalculé ensuite. Tu peux aussi la glisser dans la semaine du plan.'}>
             {(fieldId, help) => (
-              <input id={fieldId} type="date" required aria-describedby={help} min={plan.today} max={addDays(workout.date, 14)}
+              <input id={fieldId} type="date" required aria-describedby={help} min={done ? addDays(workout.date, -14) : plan.today}
+                max={done && addDays(workout.date, 14) > plan.today ? plan.today : addDays(workout.date, 14)}
                 value={date} onChange={(e) => setDate(e.target.value)} />
             )}
           </Field>
@@ -126,24 +136,27 @@ export function WorkoutPage() {
   )
 }
 
-const FEELS: [string, string][] = [['1', 'Très mal'], ['2', 'Mal'], ['3', 'Correct'], ['4', 'Bien'], ['5', 'Très bien']]
-
-/** Le ressenti après la séance : le coach s'en sert pour adapter la suite. */
+/** Le ressenti après la séance : il calcule ta forme, et le coach s'en sert pour adapter la suite. */
 function Feedback({ workout }: { workout: Workout }) {
   const { reload } = useApp()
   const navigate = useNavigate()
-  const [rpe, setRpe] = useState(workout.feedbackRpe ? String(workout.feedbackRpe) : '')
+  const [rpe, setRpe] = useState<number | null>(workout.feedbackRpe)
   const [feel, setFeel] = useState(workout.feedbackFeel ? String(workout.feedbackFeel) : '')
+  const [pain, setPain] = useState<number | null>(workout.feedbackPain)
+  const [area, setArea] = useState<PainArea | null>(workout.feedbackPainArea)
   const [note, setNote] = useState(workout.feedbackNote ?? '')
   const [saved, setSaved] = useState(false)
-  const summary = [rpe && `effort ${rpe}/10`, feel && `forme : ${FEELS[Number(feel) - 1][1].toLowerCase()}`, note.trim()].filter(Boolean).join(', ')
+  const touch = () => setSaved(false)
+  const summary = [rpe && `effort ${rpe}/10`, feel && `forme : ${FEELS[Number(feel) - 1][2].toLowerCase()}`,
+    pain && area && `douleur ${PAIN_AREAS[area].toLowerCase()} ${pain}/10`, note.trim()].filter(Boolean).join(', ')
   return (
     <section className="panel feedback">
       <h2>Ton ressenti</h2>
+      <p className="help">Ton effort ressenti calcule ta forme et ta récupération (rubrique Santé).</p>
       <Form submit="Enregistrer" label="Ton ressenti" onSubmit={async () => {
-        if (!rpe && !feel && !note.trim()) throw new Error("Indique au moins l'effort, la forme ou une note.")
+        if (!rpe && !feel && pain === null && !note.trim()) throw new Error("Indique au moins l'effort, la forme, une douleur ou une note.")
         await api('PATCH', `/workouts/${workout.id}`, {
-          feedbackRpe: rpe ? Number(rpe) : null, feedbackFeel: feel ? Number(feel) : null, feedbackNote: note,
+          feedbackRpe: rpe, feedbackFeel: feel ? Number(feel) : null, feedbackNote: note, feedbackPain: pain, feedbackPainArea: area,
         })
         await reload()
         setSaved(true)
@@ -152,18 +165,12 @@ function Feedback({ workout }: { workout: Workout }) {
           state: { draft: `Séance « ${workout.title} » du ${shortDate(workout.date)} faite${summary ? ` : ${summary}` : ''}. ` },
         })}><Icon name="coach" /> En parler au coach</button>
       )}>
-        <Field label="Effort ressenti" help="1 : très facile, 10 : effort maximal.">
-          {(id, help) => (
-            <select id={id} aria-describedby={help} value={rpe} onChange={(e) => { setRpe(e.target.value); setSaved(false) }}>
-              <option value="">Choisir</option>
-              {Array.from({ length: 10 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
-            </select>
-          )}
-        </Field>
-        <Segmented label="Forme du jour" value={feel} options={FEELS} onChange={(v) => { setFeel(v); setSaved(false) }} />
+        <Scale label="Effort ressenti" value={rpe} onChange={(n) => { setRpe(n); touch() }} describe={(n) => EFFORTS[n - 1]} />
+        <FeelPicker value={feel} onChange={(v) => { setFeel(v); touch() }} />
+        <PainPicker pain={pain} area={area} onChange={(p, a) => { setPain(p); setArea(a); touch() }} />
         <Field label="Note (facultatif)">
-          {(id) => <textarea id={id} rows={3} maxLength={1000} value={note} placeholder="Jambes lourdes, chaleur, douleur au mollet…"
-            onChange={(e) => { setNote(e.target.value); setSaved(false) }} />}
+          {(id) => <textarea id={id} rows={3} maxLength={1000} value={note} placeholder="Jambes lourdes, chaleur, sommeil court…"
+            onChange={(e) => { setNote(e.target.value); touch() }} />}
         </Field>
         {saved && <p className="success" role="status">Ressenti enregistré.</p>}
       </Form>

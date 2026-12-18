@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api, type Plan, type Workout } from '../api'
 import { useApp } from '../context'
-import { addDays, capital, DAY_NAMES, minutes, monday, PHASES, shortDate } from '../format'
+import { addDays, capital, DAY_NAMES, daysBetween, minutes, monday, PHASES, shortDate } from '../format'
 import { Icon, useAction, WorkoutRow } from '../ui'
 import { AddActivity } from './AddActivity'
 
@@ -38,9 +38,12 @@ export function PlanPage() {
     const date = addDays(start, i)
     return { name, date, list: plan.workouts.filter((w) => w.date === date) }
   })
-  // Glisser-déposer à la souris : une séance à faire vers un jour à partir d'aujourd'hui. Au clavier ou au doigt : « Déplacer » sur la séance.
-  const movable = (w: Workout) => w.status === 'PLANNED' && w.type !== 'RACE' && w.date >= plan.today
-  const accepts = (date: string) => dragged !== null && date >= plan.today && date !== dragged.date
+  // Glisser-déposer (mêmes règles que le serveur) : une séance faite change de jour dans le passé ; à faire ou pas faite, elle va
+  // à partir d'aujourd'hui (une pas faite redevient à faire) ; 14 jours au plus. Au clavier : « Déplacer » sur la séance.
+  const movable = (w: Workout) => w.type !== 'RACE'
+  const accepts = (date: string) => dragged !== null && date !== dragged.date
+    && (dragged.status === 'DONE' ? date <= plan.today : date >= plan.today)
+    && Math.abs(daysBetween(dragged.date, date)) <= 14
   const drop = (date: string) => (event: DragEvent) => {
     event.preventDefault()
     setOver(null)
@@ -49,6 +52,9 @@ export function PlanPage() {
     if (w && accepts(date)) void run(async () => { await api('PATCH', `/workouts/${w.id}`, { date }); await reload() })
   }
   const total = days.flatMap((d) => d.list).filter((w) => w.type !== 'RACE').reduce((sum, w) => sum + w.durationMin, 0)
+  const past = days.flatMap((d) => d.list).filter((w) => w.type !== 'RACE' && w.date <= plan.today)
+  const done = past.filter((w) => w.status === 'DONE').length
+  const doneMin = past.filter((w) => w.status === 'DONE').reduce((sum, w) => sum + w.durationMin, 0)
 
   return (
     <>
@@ -63,8 +69,9 @@ export function PlanPage() {
           <div>
             <h2>Semaine du {shortDate(start)}{start === current && ' (en cours)'}</h2>
             <p>
-              <strong>{PHASES[week.phase].name}{week.lighter && ', semaine allégée'}.</strong> {PHASES[week.phase].goal} {minutes(total)} d'entraînement.
+              <strong>{PHASES[week.phase].name}{week.lighter && ', semaine allégée'}.</strong> {PHASES[week.phase].goal} {minutes(total)} prévues{start <= plan.today && `, ${minutes(doneMin)} faites`}.
             </p>
+            {past.length > 0 && <p className="week-done"><Icon name="check" /> {done} séance{done > 1 ? 's' : ''} validée{done > 1 ? 's' : ''} sur {past.length} prévue{past.length > 1 ? 's' : ''} à ce jour</p>}
           </div>
           <div className="week-nav">
             <button onClick={() => setAdding(start <= plan.today && addDays(start, 6) >= plan.today ? plan.today : start)} aria-haspopup="dialog">
@@ -89,7 +96,7 @@ export function PlanPage() {
                   <div className="stack">
                     {day.list.map((w) => movable(w)
                       ? (
-                        <div key={w.id} className="draggable" draggable title="Glisse la séance vers un autre jour"
+                        <div key={w.id} className="draggable" draggable title="Glisse l'activité vers un autre jour"
                           onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; setDragged(w) }}
                           onDragEnd={() => { setDragged(null); setOver(null) }}>
                           <WorkoutRow workout={w} />
@@ -108,16 +115,22 @@ export function PlanPage() {
 }
 
 /** Le volume des semaines dessiné comme un profil de parcours, avec un drapeau sur chaque course. */
+/** Durée courte pour le graphique : 45' ou 5h15. */
+const compact = (min: number) => (min < 60 ? `${min}'` : `${Math.floor(min / 60)}h${String(min % 60).padStart(2, '0')}`)
+
 function Elevation({ plan, selected, onSelect }: { plan: Plan; selected: number; onSelect: (start: string) => void }) {
   const { weeks, races, today } = plan
   const scroller = useRef<HTMLDivElement>(null)
   const raceMinutes = (start: string) => plan.workouts
     .filter((w) => w.type === 'RACE' && monday(w.date) === start).reduce((sum, w) => sum + w.durationMin, 0)
-  const volumes = weeks.map((w) => Math.max(0, w.plannedMinutes - raceMinutes(w.start)))
-  const max = Math.max(...volumes, 1)
-  const y = (v: number) => 100 - (v / max) * 82
-  const line = volumes.map((v, i) => `${i + 0.5} ${y(v)}`).join(' L')
-  const path = `M0 100 L0 ${y(volumes[0])} L${line} L${weeks.length} ${y(volumes.at(-1)!)} L${weeks.length} 100Z`
+  // Prévu = les séances au calendrier (comme l'en-tête de la semaine) ; volume du moteur seulement si la semaine est vide.
+  const volumes = weeks.map((w) => {
+    const list = plan.workouts.filter((x) => x.type !== 'RACE' && monday(x.date) === w.start)
+    return list.length > 0 ? list.reduce((sum, x) => sum + x.durationMin, 0) : Math.max(0, w.plannedMinutes - raceMinutes(w.start))
+  })
+  const done = weeks.map((w) => plan.workouts.filter((x) => x.status === 'DONE' && x.type !== 'RACE' && monday(x.date) === w.start)
+    .reduce((sum, x) => sum + x.durationMin, 0))
+  const max = Math.max(...volumes, ...done, 1)
 
   useEffect(() => {
     const box = scroller.current
@@ -134,31 +147,44 @@ function Elevation({ plan, selected, onSelect }: { plan: Plan; selected: number;
   return (
     <section className="elevation" aria-label="Volume par semaine">
       <div className="elevation-scroll" ref={scroller}>
-        <div className="elevation-inner" style={{ minWidth: `${weeks.length * 2}rem` }}>
+        <div className="elevation-inner" style={{ minWidth: `${weeks.length * 3}rem` }}>
           <div className="elevation-chart">
-            <svg viewBox={`0 0 ${weeks.length} 100`} preserveAspectRatio="none" aria-hidden="true"><path d={path} /></svg>
+            <span className="elevation-max" aria-hidden="true">{minutes(max)}</span>
             <div className="elevation-weeks">
               {weeks.map((w, i) => {
                 const race = races.find((r) => monday(r.date) === w.start)
-                const label = `Semaine du ${shortDate(w.start)} : ${PHASES[w.phase].name}, ${minutes(volumes[i])}${race ? `, course ${race.name}` : ''}`
+                const label = `Semaine du ${shortDate(w.start)} : ${PHASES[w.phase].name}, ${minutes(volumes[i])}${done[i] ? `, ${minutes(done[i])} faites` : ''}${race ? `, course ${race.name}` : ''}`
                 return (
                   <button key={w.start} onClick={() => onSelect(w.start)} aria-pressed={i === selected} aria-label={label} title={capital(label)}
                     className={w.start === monday(today) ? 'now' : ''}>
                     {race && <span className={`flag priority-${race.priority}`} aria-hidden="true">⚑</span>}
+                    <span className={`bar phase-${w.phase.toLowerCase()}${w.lighter ? ' lighter' : ''}`} aria-hidden="true"
+                      style={{ height: `${(Math.max(volumes[i], done[i]) / max) * 86}%` }}>
+                      {done[i] > 0 && <i style={{ height: `${Math.min(100, (done[i] / Math.max(volumes[i], done[i])) * 100)}%` }} />}
+                    </span>
                   </button>
                 )
               })}
             </div>
           </div>
+          <div className="elevation-numbers" aria-hidden="true">
+            {weeks.map((w, i) => (
+              <span key={w.start} className={i === selected ? 'on' : ''}>
+                {w.start <= monday(today) && <b>{compact(done[i])}</b>}
+                <span>{compact(volumes[i])}</span>
+              </span>
+            ))}
+          </div>
           <div className="elevation-phases" aria-hidden="true">
             {spans.map((s, i) => (
-              <span key={i} style={{ flexGrow: s.length }} className={s.phase.toLowerCase()}>
+              <span key={i} style={{ flexGrow: s.length }} className={`phase-${s.phase.toLowerCase()}`}>
                 {s.length >= 3 ? PHASES[s.phase as keyof typeof PHASES].name : ''}
               </span>
             ))}
           </div>
         </div>
       </div>
+      <p className="elevation-legend meta" aria-hidden="true"><i className="solid" /> Fait <i /> Prévu · chiffres : <b>fait</b> / prévu</p>
     </section>
   )
 }

@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 
 /** Le coach avec Claude, par l'API Messages : la boucle d'appels d'outils tourne ici, sur ton serveur. */
 class ClaudeCoachModel implements CoachModel {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(ClaudeCoachModel.class);
     private static final int MAX_ROUNDS = 10; // garde-fou : au-delà, le modèle tourne en rond
 
     private final AnthropicClient client;
@@ -53,6 +54,9 @@ class ClaudeCoachModel implements CoachModel {
 
         for (int round = 0; round < MAX_ROUNDS; round++) {
             BetaMessage response = client.beta().messages().create(params.build());
+            // Une ligne par appel facturé : de quoi suivre la consommation dans les logs.
+            LOG.info("Appel IA {} : {} tokens en entrée (+ {} lus en cache, {} mis en cache), {} en sortie", model, response.usage().inputTokens(),
+                    response.usage().cacheReadInputTokens().orElse(0L), response.usage().cacheCreationInputTokens().orElse(0L), response.usage().outputTokens());
             BetaStopReason stop = response.stopReason().orElse(null);
             if (BetaStopReason.REFUSAL.equals(stop)) return "Je ne peux pas t'aider sur ce point. Pose-moi une question sur ton entraînement.";
             params.addMessage(response);

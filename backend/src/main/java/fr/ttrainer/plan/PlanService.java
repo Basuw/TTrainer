@@ -3,12 +3,17 @@ package fr.ttrainer.plan;
 import fr.ttrainer.account.Access;
 import fr.ttrainer.activity.ActivityService;
 import fr.ttrainer.engine.Adjust;
+import fr.ttrainer.engine.Form;
+import fr.ttrainer.plan.Dto.HealthDto;
+import fr.ttrainer.plan.Dto.PainDto;
 import fr.ttrainer.plan.Dto.ReviewResult;
 import fr.ttrainer.plan.Dto.WeekReviewDto;
 import fr.ttrainer.account.UserRepository;
 import fr.ttrainer.common.ApiException;
 import fr.ttrainer.engine.Athlete;
+import fr.ttrainer.engine.CustomBlock;
 import fr.ttrainer.engine.CustomStep;
+import fr.ttrainer.engine.Zones;
 import fr.ttrainer.engine.Exercises;
 import fr.ttrainer.engine.Feasibility;
 import fr.ttrainer.progress.ProgressService;
@@ -37,8 +42,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
@@ -226,7 +233,54 @@ public class PlanService {
             Double vdot = vdot(userId, p);
             upcoming.forEach(r -> feasibility.put(r.id, Feasibility.of(a, vdot, goal(r), today())));
         });
-        return new PlanDto(today(), plan.weeks(), plan.warnings(), races(userId), workouts(userId), feasibility);
+        List<Workout> all = workouts.findByUserIdOrderByDateAscIdAsc(userId);
+        HealthDto health = profile.map(p -> health(userId, p.maxHr, all)).orElse(null);
+        Map<Long, String> advice = new java.util.HashMap<>();
+        if (health != null) {
+            all.stream().filter(w -> w.date.equals(today()) && w.status == Workout.Status.PLANNED).forEach(w -> {
+                String text = health.form().advice(w.type, health.pain(), health.painArea());
+                if (text != null) advice.put(w.id, text);
+            });
+        }
+        return new PlanDto(today(), plan.weeks(), plan.warnings(), races(userId), all.stream().map(WorkoutDto::of).toList(), feasibility,
+                health == null ? null : health.form(), advice);
+    }
+
+    @Transactional(readOnly = true)
+    public HealthDto health(long userId) {
+        Integer maxHr = profiles.findById(userId).map(p -> p.maxHr).orElse(null);
+        return health(userId, maxHr, workouts.findByUserIdOrderByDateAscIdAsc(userId));
+    }
+
+    /**
+     * Forme et douleurs depuis les séances faites des 90 derniers jours (effort ressenti noté, sinon estimé d'après le type)
+     * et les activités de la montre sans séance cochée le même jour dans le même sport (effort estimé d'après la FC).
+     */
+    private HealthDto health(long userId, Integer maxHr, List<Workout> all) {
+        LocalDate today = today();
+        LocalDateTime now = LocalDateTime.now(clock);
+        ZoneId zone = clock.getZone();
+        List<Workout> done = all.stream()
+                .filter(w -> w.status == Workout.Status.DONE && !w.date.isBefore(today.minusDays(90)) && !w.date.isAfter(today)).toList();
+        List<Form.Session> sessions = new ArrayList<>();
+        for (Workout w : done) {
+            // shortcut: pas d'heure sur une séance cochée : fin supposée à 19 h (maintenant si c'est aujourd'hui) ; à revoir avec l'heure réelle.
+            sessions.add(new Form.Session(w.date.equals(today) ? now : w.date.atTime(19, 0), w.durationMin,
+                    w.feedbackRpe != null ? w.feedbackRpe : Form.defaultRpe(w.type)));
+        }
+        for (ActivityService.Summary a : activities.list(userId)) {
+            LocalDate d = LocalDate.ofInstant(a.startTime(), zone);
+            if (d.isBefore(today.minusDays(90)) || done.stream().anyMatch(w -> w.sport == a.sport() && w.date.equals(d))) continue;
+            sessions.add(new Form.Session(LocalDateTime.ofInstant(a.startTime().plusSeconds(a.durationSec()), zone), a.durationSec() / 60,
+                    Form.rpeFromHeartRate(a.avgHr(), maxHr)));
+        }
+        List<Workout> recent = done.stream().filter(w -> !w.date.isBefore(today.minusDays(3))).toList().reversed();
+        Integer feel = recent.stream().map(w -> w.feedbackFeel).filter(Objects::nonNull).findFirst().orElse(null);
+        Workout painful = recent.stream().filter(w -> w.feedbackPain != null).findFirst().orElse(null);
+        List<PainDto> pains = done.stream().filter(w -> w.feedbackPain != null && w.feedbackPain > 0)
+                .map(w -> new PainDto(w.id, w.date, w.title, w.sport, w.feedbackPain, w.feedbackPainArea, w.feedbackNote)).toList().reversed();
+        return new HealthDto(Form.of(sessions, now, feel), painful == null ? null : painful.feedbackPain,
+                painful == null ? null : painful.feedbackPainArea, pains);
     }
 
     public WorkoutDto patch(long userId, long id, WorkoutPatch patch) {
@@ -234,9 +288,11 @@ public class PlanService {
         Workout w = workout(userId, id);
         if (patch.date() != null && !patch.date().equals(w.date)) {
             if (w.type == WorkoutType.RACE) throw ApiException.invalid("Pour changer la date d'une course, modifie-la dans « Courses ».");
-            if (w.status != Workout.Status.PLANNED) throw ApiException.invalid("Seule une séance à faire peut être déplacée.");
-            if (patch.date().isBefore(today())) throw ApiException.invalid("Choisis une date à partir d'aujourd'hui.");
+            // Faite : on corrige son jour, dans le passé. À faire ou pas faite : on la (re)programme, et une pas faite redevient à faire.
+            if (w.status == Workout.Status.DONE && patch.date().isAfter(today())) throw ApiException.invalid("Une séance faite ne peut pas aller dans le futur.");
+            if (w.status != Workout.Status.DONE && patch.date().isBefore(today())) throw ApiException.invalid("Choisis une date à partir d'aujourd'hui.");
             if (Math.abs(ChronoUnit.DAYS.between(w.date, patch.date())) > 14) throw ApiException.invalid("Une séance peut être déplacée de 14 jours au maximum.");
+            if (w.status == Workout.Status.SKIPPED) w.status = Workout.Status.PLANNED;
             w.date = patch.date();
             w.locked = true; // un recalcul du plan ne doit pas la remettre à sa place
         }
@@ -244,8 +300,14 @@ public class PlanService {
             if (patch.status() == Workout.Status.DONE && w.date.isAfter(today())) throw ApiException.invalid("Cette séance est prévue plus tard : déplace-la à aujourd'hui pour la valider.");
             w.status = patch.status();
         }
-        if (patch.feedbackRpe() != null || patch.feedbackFeel() != null || patch.feedbackNote() != null) {
+        if (patch.feedbackRpe() != null || patch.feedbackFeel() != null || patch.feedbackNote() != null || patch.feedbackPain() != null) {
             if (w.status != Workout.Status.DONE) throw ApiException.invalid("Valide d'abord la séance comme faite pour donner ton ressenti.");
+            if (patch.feedbackPain() != null) {
+                if (patch.feedbackPain() < 0 || patch.feedbackPain() > 10) throw ApiException.invalid("La douleur va de 0 (aucune) à 10.");
+                if (patch.feedbackPain() > 0 && (patch.feedbackPainArea() == null || !Workout.PAIN_AREAS.contains(patch.feedbackPainArea()))) throw ApiException.invalid("Indique où tu as mal.");
+                w.feedbackPain = patch.feedbackPain();
+                w.feedbackPainArea = patch.feedbackPain() > 0 ? patch.feedbackPainArea() : null;
+            }
             if (patch.feedbackRpe() != null && (patch.feedbackRpe() < 1 || patch.feedbackRpe() > 10)) throw ApiException.invalid("L'effort ressenti va de 1 à 10.");
             if (patch.feedbackFeel() != null && (patch.feedbackFeel() < 1 || patch.feedbackFeel() > 5)) throw ApiException.invalid("La forme va de 1 à 5.");
             if (patch.feedbackNote() != null && patch.feedbackNote().length() > 1000) throw ApiException.invalid("Ta note est trop longue (1000 caractères maximum).");
@@ -282,6 +344,7 @@ public class PlanService {
         w.distanceM = next.distanceM;
         w.blocks = next.blocks;
         w.log = next.log;
+        w.elevationM = next.elevationM;
         w.origin = origin;
         w.locked = true;
         return WorkoutDto.of(w);
@@ -311,21 +374,12 @@ public class PlanService {
         if (in.sport() == null || in.sport() == Sport.TRIATHLON) throw ApiException.invalid("Choisis le sport de la séance.");
         if (in.title() == null || in.title().isBlank() || in.title().length() > 80) throw ApiException.invalid("Donne un titre à la séance (80 caractères maximum).");
         if (in.purpose() != null && in.purpose().length() > 1000) throw ApiException.invalid("La description est trop longue (1000 caractères maximum).");
-        if (in.steps() == null || in.steps().isEmpty() || in.steps().size() > 40) throw ApiException.invalid("Une séance compte entre 1 et 40 étapes.");
-        int total = 0;
-        for (StepInput step : in.steps()) {
-            if (step == null || step.zone() == null || step.zone() == Zone.RACE) throw ApiException.invalid("Chaque étape a besoin d'une zone d'effort, de Z1 à Z5.");
-            if (step.minutes() < 1 || step.minutes() > 300) throw ApiException.invalid("Une étape dure entre 1 minute et 5 heures.");
-            if (step.label() != null && step.label().length() > 120) throw ApiException.invalid("Le nom d'une étape est trop long (120 caractères maximum).");
-            total += step.minutes();
-        }
-        if (total > 480) throw ApiException.invalid("Une séance dure 8 heures au maximum.");
         String title = in.title().trim();
-        List<CustomStep> steps = in.steps().stream()
-                .map(s -> new CustomStep(s.label() == null || s.label().isBlank() ? title : s.label().trim(), s.zone(), s.minutes() * 60)).toList();
+        List<CustomBlock> steps = blocks(in, title);
         String purpose = in.purpose() == null || in.purpose().isBlank()
                 ? (origin == Workout.Origin.COACH ? "Séance proposée par ton coach." : "Séance que tu as ajoutée.") : in.purpose().trim();
         Workout w = Workout.of(userId, PlanEngine.custom(athlete(profile), date, in.sport(), title, purpose, steps));
+        if (w.durationMin > 480) throw ApiException.invalid("Une séance dure 8 heures au maximum.");
         w.origin = origin;
         w.locked = true;
         if (in.distanceM() != null) {
@@ -333,9 +387,73 @@ public class PlanService {
             if (in.distanceM() < 1 || in.distanceM() > 1_000_000) throw ApiException.invalid("Indique une distance entre 1 m et 1000 km.");
             w.distanceM = in.distanceM();
         }
+        if (in.elevationM() != null) {
+            if (in.sport() != Sport.RUN && in.sport() != Sport.BIKE) throw ApiException.invalid("Le D+ se note pour la course et le vélo.");
+            if (in.elevationM() < 0 || in.elevationM() > 20_000) throw ApiException.invalid("Indique un D+ entre 0 et 20 000 m.");
+            w.elevationM = in.elevationM();
+        }
         w.log = checkLog(in.log());
         if (in.isDone()) w.status = Workout.Status.DONE;
         return w;
+    }
+
+    /** Blocs de la séance (ou ses étapes simples, une fois chacune), vérifiés : zones, durées, distances, répétitions. */
+    private static List<CustomBlock> blocks(NewWorkout in, String title) {
+        List<Dto.BlockInput> input = in.blocks() != null && !in.blocks().isEmpty() ? in.blocks()
+                : in.steps() == null ? List.of() : in.steps().stream().map(s -> new Dto.BlockInput(1, java.util.Collections.singletonList(s))).toList();
+        if (input.isEmpty() || input.size() > 40) throw ApiException.invalid("Une séance compte entre 1 et 40 blocs.");
+        boolean distances = in.sport() == Sport.RUN || in.sport() == Sport.BIKE || in.sport() == Sport.SWIM;
+        int count = 0;
+        List<CustomBlock> blocks = new ArrayList<>();
+        for (Dto.BlockInput block : input) {
+            if (block == null || block.steps() == null || block.steps().isEmpty() || block.steps().size() > 10) throw ApiException.invalid("Un bloc compte entre 1 et 10 étapes.");
+            int repeat = block.repeat() == null ? 1 : block.repeat();
+            if (repeat < 1 || repeat > 50) throw ApiException.invalid("Un bloc se répète entre 1 et 50 fois.");
+            List<CustomStep> steps = new ArrayList<>();
+            for (StepInput step : block.steps()) {
+                if (step == null || step.zone() == null || step.zone() == Zone.RACE) throw ApiException.invalid("Chaque étape a besoin d'une zone d'effort, de Z1 à Z5.");
+                if (step.label() != null && step.label().length() > 120) throw ApiException.invalid("Le nom d'une étape est trop long (120 caractères maximum).");
+                Integer seconds = step.seconds() != null ? step.seconds() : step.minutes() != null ? (Integer) (step.minutes() * 60) : null;
+                if ((seconds == null) == (step.meters() == null)) throw ApiException.invalid("Chaque étape a une durée ou une distance, pas les deux.");
+                if (step.meters() != null && !distances) throw ApiException.invalid("Les étapes en distance sont pour la course, le vélo et la natation.");
+                if (seconds != null && (seconds < 5 || seconds > 18_000)) throw ApiException.invalid("Une étape dure entre 5 secondes et 5 heures.");
+                if (step.meters() != null && (step.meters() < 25 || step.meters() > 300_000)) throw ApiException.invalid("Une étape fait entre 25 m et 300 km.");
+                String label = step.label() == null || step.label().isBlank() ? title : step.label().trim();
+                steps.add(new CustomStep(label, step.zone(), seconds == null ? 0 : seconds, step.meters()));
+            }
+            count += repeat * steps.size();
+            blocks.add(new CustomBlock(repeat, steps));
+        }
+        if (count > 300) throw ApiException.invalid("Une séance compte 300 étapes au maximum, répétitions comprises.");
+        return blocks;
+    }
+
+    @Transactional(readOnly = true)
+    public Dto.ZonesDto zones(long userId) {
+        Profile p = profiles.findById(userId).orElseThrow(() -> ApiException.invalid("Remplis d'abord ton profil."));
+        return new Dto.ZonesDto(p.zones, PlanEngine.computedZones(athlete(p)));
+    }
+
+    /** Enregistre les zones choisies (une mesure null : calcul auto) et recalcule les séances à venir du plan. */
+    public Dto.ZonesDto saveZones(long userId, Zones zones) {
+        lock(userId);
+        Profile p = profiles.findById(userId).orElseThrow(() -> ApiException.invalid("Remplis d'abord ton profil."));
+        if (zones != null) {
+            checkZones(zones.run(), 120, 1200, "allures de course (de 2:00 à 20:00 /km)");
+            checkZones(zones.bike(), 20, 2500, "puissances à vélo (de 20 à 2500 W)");
+            checkZones(zones.swim(), 40, 400, "allures de natation (de 0:40 à 6:40 /100 m)");
+            checkZones(zones.hr(), 50, 230, "fréquences cardiaques (de 50 à 230)");
+        }
+        p.zones = zones == null || zones.equals(Zones.NONE) ? null : zones;
+        regenerate(userId);
+        return new Dto.ZonesDto(p.zones, PlanEngine.computedZones(athlete(p)));
+    }
+
+    private static void checkZones(List<Zones.Range> list, int min, int max, String what) {
+        if (list == null) return;
+        if (list.size() != 5 || list.stream().anyMatch(r -> r == null || r.low() < min || r.high() > max || r.low() > r.high())) {
+            throw ApiException.invalid("Vérifie tes " + what + " : 5 zones, chacune avec un minimum et un maximum.");
+        }
     }
 
     /** Valide le détail d'une activité : muscles connus, exercices de la base, séries réalistes. */
@@ -491,7 +609,8 @@ public class PlanService {
 
     private static Athlete athlete(Profile p) {
         return new Athlete(p.level, p.weeklyMinutes, p.maxWeeklyMinutes, ProfileDto.parseDays(p.days), p.longDay,
-                p.refDistanceM, p.refTimeSec, p.ftp, p.cssSec, p.maxHr, p.sessions, p.fixedActivities, p.levels);
+                p.refDistanceM, p.refTimeSec, p.ftp, p.cssSec, p.maxHr, p.sessions, p.fixedActivities, p.levels,
+                p.zones == null ? Zones.NONE : p.zones);
     }
 
     private Race upcomingRace(long userId, long id) {

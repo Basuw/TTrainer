@@ -107,6 +107,11 @@ export interface Workout {
   feedbackRpe: number | null
   feedbackFeel: number | null
   feedbackNote: string | null
+  /** Douleur de 0 à 10 après la séance, et sa zone. */
+  feedbackPain: number | null
+  feedbackPainArea: PainArea | null
+  /** Dénivelé positif en mètres (course, vélo). */
+  elevationM: number | null
   log: WorkoutLog | null
 }
 
@@ -141,14 +146,51 @@ export interface WorkoutLog {
 
 export type ZoneName = 'Z1' | 'Z2' | 'Z3' | 'Z4' | 'Z5'
 
+/** Une étape : sa zone, et sa durée (minutes ou secondes) ou sa distance en mètres. */
+export interface StepInput {
+  label?: string
+  minutes?: number
+  seconds?: number
+  meters?: number
+  zone: ZoneName
+}
+
+/** Un bloc répété {@code repeat} fois (ex. 6 × 400 m Z5 + 1 min Z1). */
+export interface BlockInput {
+  repeat: number
+  steps: StepInput[]
+}
+
+export interface ZoneRange {
+  low: number
+  high: number
+}
+
+/** Cinq zones par mesure (Z1 à Z5). Allures en s/km (course) ou s/100 m (natation), low = la plus rapide ; vélo en watts ; FC en bpm. */
+export interface Zones {
+  run: ZoneRange[] | null
+  bike: ZoneRange[] | null
+  swim: ZoneRange[] | null
+  hr: ZoneRange[] | null
+}
+
+/** Zones choisies (null : aucune) et zones calculées depuis les repères (null là où un repère manque). */
+export interface ZonesData {
+  custom: Zones | null
+  computed: Zones
+}
+
 export interface NewWorkout {
   date: string
   sport: Sport
   title: string
   purpose?: string
-  steps: { label?: string; minutes: number; zone: ZoneName }[]
+  /** Étapes simples, une fois chacune ; ou {@link blocks} pour une séance en boucles. */
+  steps?: StepInput[]
+  blocks?: BlockInput[]
   done?: boolean
   distanceM?: number | null
+  elevationM?: number | null
   log?: WorkoutLog | null
 }
 
@@ -200,6 +242,45 @@ export interface Plan {
   workouts: Workout[]
   /** Faisabilité de chaque course à venir, par identifiant. */
   feasibility: Record<string, Feasibility>
+  /** Forme du moment ; null sans profil. */
+  form: Form | null
+  /** Conseil du jour selon la forme, par séance à faire aujourd'hui. */
+  advice: Record<string, string>
+}
+
+export type FormState = 'NEW' | 'FRESH' | 'BALANCED' | 'TIRED' | 'OVERREACHED'
+
+/** Forme sans IA : charge = minutes × effort ressenti ; habitude sur 42 jours, fatigue sur 7. */
+export interface Form {
+  state: FormState
+  /** De 0 à 100 ; null tant qu'il n'y a pas assez de séances faites. */
+  score: number | null
+  habit: number
+  fatigue: number
+  /** Fatigue / habitude : au-delà de 1,3, la charge monte trop vite. */
+  ratio: number
+  recoveryHours: number
+}
+
+export type PainArea = 'foot' | 'ankle' | 'achilles' | 'shin' | 'calf' | 'knee' | 'thigh' | 'hip' | 'lower_back' | 'upper_back' | 'shoulder' | 'other'
+
+export interface Pain {
+  workoutId: number
+  date: string
+  title: string
+  sport: Sport
+  pain: number
+  area: PainArea
+  note: string | null
+}
+
+export interface Health {
+  form: Form
+  /** Dernière douleur notée dans les 3 derniers jours (0 : plus de douleur). */
+  pain: number | null
+  painArea: PainArea | null
+  /** Douleurs des 90 derniers jours, la plus récente d'abord. */
+  pains: Pain[]
 }
 
 export type Verdict = 'EASY' | 'REALISTIC' | 'AMBITIOUS' | 'IMPOSSIBLE'

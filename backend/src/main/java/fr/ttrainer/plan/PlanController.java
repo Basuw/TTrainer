@@ -65,6 +65,17 @@ class PlanController {
     @GetMapping("/plan")
     PlanDto plan(@AuthenticationPrincipal String user) { return service.plan(id(user)); }
 
+    @GetMapping("/zones")
+    Dto.ZonesDto zones(@AuthenticationPrincipal String user) { return service.zones(id(user)); }
+
+    @PutMapping("/zones")
+    Dto.ZonesDto saveZones(@AuthenticationPrincipal String user, @RequestBody(required = false) fr.ttrainer.engine.Zones body) {
+        return service.saveZones(id(user), body);
+    }
+
+    @GetMapping("/health")
+    Dto.HealthDto health(@AuthenticationPrincipal String user) { return service.health(id(user)); }
+
     @PostMapping("/races")
     @ResponseStatus(HttpStatus.CREATED)
     RaceDto createRace(@AuthenticationPrincipal String user, @Valid @RequestBody RaceDto body) { return service.createRace(id(user), body); }

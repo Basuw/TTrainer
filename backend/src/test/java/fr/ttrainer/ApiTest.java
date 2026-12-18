@@ -264,9 +264,28 @@ class ApiTest {
         assertEquals(400, b.call("PATCH", path, "{\"feedbackRpe\":11}").statusCode());
         JsonNode feedback = b.ok("PATCH", path, "{\"feedbackRpe\":7,\"feedbackFeel\":4,\"feedbackNote\":\"Bras lourds\"}");
         assertEquals("Bras lourds", feedback.get("feedbackNote").asString());
+        assertEquals(400, b.call("PATCH", path, "{\"feedbackPain\":5}").statusCode()); // où ?
+        assertEquals(400, b.call("PATCH", path, "{\"feedbackPain\":5,\"feedbackPainArea\":\"nez\"}").statusCode());
+        b.ok("PATCH", path, "{\"feedbackPain\":5,\"feedbackPainArea\":\"knee\"}");
+        JsonNode health = b.ok("GET", "/api/health", null);
+        assertEquals(5, health.get("pain").asInt());
+        assertEquals("knee", health.get("pains").get(0).get("area").asString());
+        assertEquals("NEW", health.get("form").get("state").asString());
+        JsonNode plan = b.ok("GET", "/api/plan", null);
+        assertEquals("NEW", plan.get("form").get("state").asString());
+        plan.get("workouts").valueStream().filter(w -> w.get("date").asString().equals(today.toString()) && w.get("status").asString().equals("PLANNED"))
+                .forEach(w -> assertTrue(plan.get("advice").get(w.get("id").asString()).asString().startsWith("Douleur"), "la douleur règle le conseil du jour"));
+        b.ok("PATCH", path, "{\"feedbackPain\":0}");
+        assertEquals(0, b.ok("GET", "/api/health", null).get("pains").size());
         assertEquals(400, b.call("DELETE", path, null).statusCode()); // faite : on la garde
+        // Glisser une séance faite : vers un autre jour passé, jamais dans le futur.
+        assertEquals(400, b.call("PATCH", path, "{\"date\":\"" + today.plusDays(1) + "\"}").statusCode());
+        assertEquals(today.minusDays(1).toString(), b.ok("PATCH", path, "{\"date\":\"" + today.minusDays(1) + "\"}").get("date").asString());
 
         JsonNode other = b.ok("POST", "/api/workouts", climbing.replace(today.toString(), today.plusDays(3).toString()));
+        // Une séance pas faite glissée vers un autre jour redevient à faire.
+        b.ok("PATCH", "/api/workouts/" + other.get("id").asLong(), "{\"status\":\"SKIPPED\"}");
+        assertEquals("PLANNED", b.ok("PATCH", "/api/workouts/" + other.get("id").asLong(), "{\"date\":\"" + today.plusDays(4) + "\"}").get("status").asString());
         b.ok("DELETE", "/api/workouts/" + other.get("id").asLong(), null);
         assertTrue(b.ok("GET", "/api/plan", null).get("workouts").valueStream().noneMatch(w -> w.get("id").asLong() == other.get("id").asLong()));
 
@@ -358,10 +377,16 @@ class ApiTest {
         SCRIPT.add((message, tools) -> {
             assertTrue(message.startsWith("<contexte>"));
             assertTrue(message.contains("#" + id + " "), "le contexte donne les identifiants des séances");
+            assertTrue(message.contains("Forme calculée : NEW"), "le contexte donne la forme");
             assertTrue(message.endsWith("Décale mon footing et ajoute du gainage."));
             tools.call("move_workout", Map.of("id", id, "date", moved.toString()));
             tools.call("add_workout", Map.of("date", today.plusDays(2).toString(), "sport", "STRENGTH", "title", "Gainage",
                     "purpose", "Tronc solide.", "steps", List.of(Map.of("label", "Planche", "minutes", 10, "zone", "Z3"))));
+            // Séance faite hier, racontée au coach : elle compte pour la forme ; pas plus de 30 jours en arrière.
+            tools.call("add_workout", Map.of("date", today.minusDays(1).toString(), "sport", "RUN", "title", "Footing", "purpose", "Fait.",
+                    "steps", List.of(Map.of("label", "Footing", "minutes", 30, "zone", "Z2")), "done", true, "rpe", 4));
+            assertThrows(CoachModel.ToolError.class, () -> tools.call("add_workout", Map.of("date", today.minusDays(40).toString(), "sport", "RUN",
+                    "title", "Vieux", "purpose", "", "steps", List.of(Map.of("label", "x", "minutes", 10, "zone", "Z2")), "done", true)));
             // Les garde-fous renvoient une erreur au modèle au lieu d'agir.
             assertThrows(CoachModel.ToolError.class, () -> tools.call("move_workout", Map.of("id", id, "date", today.plusDays(90).toString())));
             assertThrows(CoachModel.ToolError.class, () -> tools.call("remove_workout", Map.of("id", 999_999_999)));
@@ -371,7 +396,7 @@ class ApiTest {
         });
         JsonNode exchange = b.ok("POST", "/api/coach/messages", "{\"text\":\"Décale mon footing et ajoute du gainage.\"}");
         assertEquals(2, exchange.size());
-        assertEquals(2, exchange.get(1).get("actions").size());
+        assertEquals(3, exchange.get(1).get("actions").size());
 
         // Changer le profil recalcule le plan : les changements du coach restent.
         b.ok("PUT", "/api/profile", PROFILE.replace("\"maxWeeklyMinutes\":480", "\"maxWeeklyMinutes\":500"));
@@ -380,6 +405,9 @@ class ApiTest {
         assertEquals(moved.toString(), movedWorkout.get("date").asString());
         assertTrue(movedWorkout.get("locked").asBoolean());
         assertTrue(workouts.valueStream().anyMatch(w -> w.get("origin").asString().equals("COACH") && w.get("title").asString().equals("Gainage")));
+        JsonNode past = workouts.valueStream().filter(w -> w.get("title").asString().equals("Footing") && w.get("origin").asString().equals("COACH")).findFirst().orElseThrow();
+        assertEquals("DONE", past.get("status").asString());
+        assertEquals(4, past.get("feedbackRpe").asInt());
 
         JsonNode status = b.ok("GET", "/api/coach", null);
         assertTrue(status.get("enabled").asBoolean());
@@ -476,5 +504,40 @@ class ApiTest {
         JsonNode empty = c.ok("POST", "/api/week-review", null);
         assertTrue(empty.get("review").get("message").isNull());
         assertTrue(empty.get("coach").isNull());
+    }
+
+    @Test
+    void fractionneEnBouclesEtZonesPersonnelles() throws Exception {
+        Browser b = new Browser().register();
+        b.ok("PUT", "/api/profile", PROFILE);
+        JsonNode zones = b.ok("GET", "/api/zones", null);
+        assertTrue(zones.get("custom").isNull());
+        assertEquals(5, zones.get("computed").get("bike").size());
+
+        String swim = """
+                {"date":"%s","sport":"SWIM","title":"Pyramide","done":true,"blocks":[
+                 {"steps":[{"label":"Échauffement","meters":300,"zone":"Z2"}]},
+                 {"repeat":8,"steps":[{"label":"100 m","meters":100,"zone":"Z4"},{"label":"Récup","seconds":20,"zone":"Z1"}]}]}""".formatted(today);
+        JsonNode done = b.ok("POST", "/api/workouts", swim);
+        assertEquals("DONE", done.get("status").asString());
+        assertEquals("QUALITY", done.get("type").asString());
+        assertEquals(8, done.get("blocks").get(1).get("repeat").asInt());
+        assertEquals(1100, done.get("distanceM").asInt(), "300 m + 8 × 100 m");
+        assertEquals(400, b.call("POST", "/api/workouts", swim.replace("\"done\":true,", "\"done\":true,\"elevationM\":200,")).statusCode(), "pas de D+ en natation");
+        assertEquals(400, b.call("POST", "/api/workouts", swim.replace("\"meters\":300,", "\"meters\":300,\"seconds\":60,")).statusCode(), "durée ou distance, pas les deux");
+        assertEquals(400, b.call("POST", "/api/workouts", swim.replace("\"repeat\":8", "\"repeat\":80")).statusCode());
+
+        String bike = """
+                {"run":null,"swim":null,"hr":null,"bike":[{"low":100,"high":140},{"low":141,"high":180},{"low":181,"high":210},{"low":211,"high":240},{"low":241,"high":300}]}""";
+        assertEquals(400, b.call("PUT", "/api/zones", bike.replace("\"low\":241,\"high\":300", "\"low\":300,\"high\":241")).statusCode());
+        assertEquals(211, b.ok("PUT", "/api/zones", bike).get("custom").get("bike").get(3).get("low").asInt());
+        String intervals = """
+                {"date":"%s","sport":"BIKE","title":"Seuil","elevationM":650,"blocks":[{"repeat":4,"steps":[{"minutes":8,"zone":"Z4"},{"minutes":3,"zone":"Z1"}]}]}""".formatted(today.plusDays(1));
+        JsonNode seuil = b.ok("POST", "/api/workouts", intervals);
+        assertEquals(650, seuil.get("elevationM").asInt());
+        JsonNode step = seuil.get("blocks").get(0).get("steps").get(0);
+        assertEquals(211, step.get("low").asInt(), "les watts viennent de la zone choisie");
+        assertEquals(240, step.get("high").asInt());
+        assertTrue(b.ok("PUT", "/api/zones", "{}").get("custom").isNull(), "tout vider : retour au calcul");
     }
 }

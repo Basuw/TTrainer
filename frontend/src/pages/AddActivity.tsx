@@ -4,6 +4,7 @@ import { api, type NewWorkout, type Sport, type WorkoutLog, type ZoneName } from
 import { useApp } from '../context'
 import { addDays, clock, shortDate, SPORTS } from '../format'
 import { StrengthLog } from '../strength'
+import { type DraftBlock, preset, toBlocks, WorkoutBuilder } from '../builder'
 import { Field, Form, Icon, Segmented } from '../ui'
 
 const KINDS: Sport[] = ['RUN', 'BIKE', 'SWIM', 'STRENGTH', 'OTHER']
@@ -30,8 +31,12 @@ export function AddActivity({ date: initial, onClose }: { date: string; onClose:
   const [title, setTitle] = useState('')
   const [duration, setDuration] = useState('45')
   const [distance, setDistance] = useState('')
+  const [elevation, setElevation] = useState('')
   const [zone, setZone] = useState<ZoneName>('Z2')
   const [log, setLog] = useState<WorkoutLog>({ muscles: [], exercises: [] })
+  // Séance en boucles (fractionné) pour la course, le vélo et la natation ; sinon une durée et une intensité.
+  const [blocks, setBlocks] = useState<DraftBlock[] | null>(null)
+  const structured = blocks !== null && (sport === 'RUN' || sport === 'BIKE' || sport === 'SWIM')
 
   useEffect(() => {
     const d = dialog.current
@@ -52,19 +57,21 @@ export function AddActivity({ date: initial, onClose }: { date: string; onClose:
   }
 
   const submit = async () => {
-    if (!Number.isInteger(min) || min < 5 || min > 480) throw new Error('Indique une durée entre 5 et 480 minutes.')
+    if (!structured && (!Number.isInteger(min) || min < 5 || min > 480)) throw new Error('Indique une durée entre 5 et 480 minutes.')
     if (sport === 'OTHER' && !title.trim()) throw new Error('Indique le sport pratiqué, par exemple « Escalade ».')
     let distanceM: number | null = null
     if (unit && distance.trim()) {
       if (!(dist > 0 && dist <= unit.max)) throw new Error(`Indique une distance entre 0 et ${unit.max.toLocaleString('fr-FR')}.`)
       distanceM = Math.round(dist * unit.meters)
     }
+    const climb = sport === 'RUN' || sport === 'BIKE' ? elevation.trim() : ''
+    if (climb && !(/^\d+$/.test(climb) && Number(climb) <= 20000)) throw new Error('Indique un D+ en mètres, entre 0 et 20 000.')
     const name = title.trim() || SPORTS[sport]
     // Une valeur vide ou nulle dans une série n'est pas envoyée.
     const clean = (v: number | null | undefined) => (v && v > 0 ? v : null)
     const body: NewWorkout = {
-      date, sport, title: name, done, distanceM,
-      steps: [{ label: name, minutes: min, zone }],
+      date, sport, title: name, done, distanceM, elevationM: climb ? Number(climb) : null,
+      ...(structured ? { blocks: toBlocks(blocks, sport) } : { steps: [{ label: name, minutes: min, zone }] }),
       log: sport === 'STRENGTH' && (log.muscles.length > 0 || log.exercises.length > 0)
         ? { muscles: log.muscles, exercises: log.exercises.map((x) => ({ exercise: x.exercise, sets: x.sets.map((s) => ({ reps: clean(s.reps), weightKg: clean(s.weightKg), seconds: clean(s.seconds) })) })) }
         : null,
@@ -101,7 +108,7 @@ export function AddActivity({ date: initial, onClose }: { date: string; onClose:
             <div className="choice-grid sport-choices">
               {KINDS.map((k) => (
                 <label key={k} className={`choice sport-${k.toLowerCase()}`}>
-                  <input type="radio" name="activity-sport" checked={sport === k} onChange={() => setSport(k)} />
+                  <input type="radio" name="activity-sport" checked={sport === k} onChange={() => { setSport(k); if (blocks) setBlocks(preset(k)) }} />
                   <span className="sport-badge"><Icon name={k} /></span>
                   <span>{SPORTS[k]}</span>
                 </label>
@@ -114,13 +121,21 @@ export function AddActivity({ date: initial, onClose }: { date: string; onClose:
               {(id) => <input id={id} type="date" required value={date} onChange={(e) => setDate(e.target.value)}
                 min={done ? addDays(plan.today, -365) : plan.today} max={done ? plan.today : addDays(plan.today, 183)} />}
             </Field>
-            <Field label="Durée (minutes)">
-              {(id) => <input id={id} type="number" inputMode="numeric" required min={5} max={480} step={1} value={duration} onChange={(e) => setDuration(e.target.value)} />}
-            </Field>
+            {!structured && (
+              <Field label="Durée (minutes)">
+                {(id) => <input id={id} type="number" inputMode="numeric" required min={5} max={480} step={1} value={duration} onChange={(e) => setDuration(e.target.value)} />}
+              </Field>
+            )}
             {unit && (
               <Field label={unit.label} help={pace ?? speed ?? undefined}>
                 {(id, helpId) => <input id={id} type="number" inputMode="decimal" min={0} max={unit.max} step={unit.step} value={distance}
                   aria-describedby={helpId} onChange={(e) => setDistance(e.target.value)} />}
+              </Field>
+            )}
+            {(sport === 'RUN' || sport === 'BIKE') && (
+              <Field label="D+ (m, facultatif)">
+                {(id) => <input id={id} type="number" inputMode="numeric" min={0} max={20000} step={10} value={elevation}
+                  placeholder="0" onChange={(e) => setElevation(e.target.value)} />}
               </Field>
             )}
           </div>
@@ -129,7 +144,14 @@ export function AddActivity({ date: initial, onClose }: { date: string; onClose:
             {(id) => <input id={id} required={sport === 'OTHER'} maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)}
               placeholder={sport === 'OTHER' ? 'Escalade, foot, yoga…' : sport === 'STRENGTH' ? 'Haut du corps, jambes…' : SPORTS[sport]} />}
           </Field>
-          <Segmented label="Intensité" value={zone} options={EFFORTS} onChange={setZone} />
+          {(sport === 'RUN' || sport === 'BIKE' || sport === 'SWIM') && (
+            <Segmented label="Contenu" value={structured ? 'blocks' : 'simple'}
+              options={[['simple', 'Une seule allure'], ['blocks', 'Fractionné / blocs']]}
+              onChange={(v) => setBlocks(v === 'blocks' ? preset(sport) : null)} />
+          )}
+          {structured
+            ? <WorkoutBuilder sport={sport} blocks={blocks} onChange={setBlocks} />
+            : <Segmented label="Intensité" value={zone} options={EFFORTS} onChange={setZone} />}
 
           {sport === 'STRENGTH' && <StrengthLog log={log} onChange={setLog} />}
         </Form>
